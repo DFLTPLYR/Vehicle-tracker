@@ -47,19 +47,16 @@ dlopen nixpkgs' newest ONNX Runtime (glibc pairing quirk in this nixpkgs);
 `nix build`/`nix run` is the supported path and sets `ORT_DYLIB_PATH` and
 ffmpeg for you.
 
-On Windows, build with Rust (MSVC toolchain) after installing `ffmpeg` and
-the ONNX Runtime release DLL. Set `ORT_DYLIB_PATH` to `onnxruntime.dll`, then
-`cargo build --release`. RTSP and `file` sources work normally; `usb` uses
-DirectShow, with `url = "video=<device name>"` (for example
-`video=Integrated Camera`). Run `ffmpeg -f dshow -list_devices true -i dummy`
-to list device names.
-
 The `.github/workflows/windows.yml` workflow builds and tests on
 `windows-latest` and uploads a ready-to-run `car-counter-windows-x64`
 artifact containing `car-counter.exe`, `ffmpeg.exe`, `ffprobe.exe`,
-`onnxruntime.dll`, the model, `config/default.toml`, and `run.bat`. Extract
-it, edit `config/default.toml`, and run `run.bat`. You can also trigger it
-manually from the Actions tab (`workflow_dispatch`).
+`onnxruntime.dll`, the model, `config/default.toml`, and `run.bat`. For the
+full Windows server + MediaMTX + phone setup, see
+[Windows server to mobile (LAN)](#windows-server-to-mobile-lan); for
+building from source on Windows see
+[Building the server on Windows from source](#building-the-server-on-windows-from-source).
+You can also trigger the workflow manually from the Actions tab
+(`workflow_dispatch`).
 
 Pushing a version tag (for example `git tag v1.0.0 && git push origin v1.0.0`)
 runs both build workflows and attaches `car-counter-windows-x64.zip` and
@@ -67,8 +64,14 @@ runs both build workflows and attaches `car-counter-windows-x64.zip` and
 
 ## Windows server to mobile (LAN)
 
-1. Extract the `car-counter-windows-x64` artifact and edit
-   `config/default.toml` to set a token:
+The server binary itself only needs `car-counter.exe`, `ffmpeg.exe`,
+`ffprobe.exe`, `onnxruntime.dll`, the model, `config/default.toml` and
+`data/` (created automatically). The `car-counter-windows-x64` artifact from
+the Actions tab or a release zip already contains all of them.
+
+1. **Get the server files** — download `car-counter-windows-x64.zip`
+   (Actions -> Windows build, or a GitHub Release), extract it to a folder
+   such as `C:\car-counter`, and edit `config\default.toml` to set a token:
 
    ```toml
    [server]
@@ -77,14 +80,39 @@ runs both build workflows and attaches `car-counter-windows-x64.zip` and
    api_token = "choose-a-secret"
    ```
 
-2. Run `run.bat`. On first launch allow `car-counter.exe` through Windows
-   Firewall on **Private networks**, or run this in an elevated PowerShell:
+   Leave `[mediamtx]` at the defaults when MediaMTX runs on the same PC:
+   `api_url = "http://127.0.0.1:9997"`, `rtsp_url = "rtsp://127.0.0.1:8554"`.
+
+2. **Install MediaMTX** (only needed for RTSP streams, including the phone
+   camera) — download
+   `mediamtx_windows_amd64.zip` from
+   <https://github.com/bluenviron/mediamtx/releases>, extract it, and run
+   `mediamtx.exe`. Its defaults listen on RTSP port `8554` and control API
+   port `9997`. Keep this window open.
+
+3. **Publish the phone stream with Larix or another RTSP app** — set the
+   target to `rtsp://<PC-IP>:8554/phone/stream` (for example
+   `rtsp://192.168.1.50:8554/phone/stream`). The path name `phone/stream`
+   will appear as an available stream in the mobile app. Mount the phone
+   upright/landscape as needed — check the backend preview and set
+   `[video] rotate_degrees` in `config\default.toml` if it is sideways.
+
+4. **Start the server** — double-click `run.bat` (or run
+   `car-counter.exe config\default.toml` after setting
+   `ORT_DYLIB_PATH=onnxruntime.dll`). On first launch allow
+   `car-counter.exe` through Windows Firewall on **Private networks**, and
+   allow inbound TCP on port `8554` if needed for the phone stream, or run
+   this in an elevated PowerShell:
 
    ```powershell
    New-NetFirewallRule -DisplayName "car-counter 8080" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow -Profile Private
+   New-NetFirewallRule -DisplayName "MediaMTX RTSP 8554" -Direction Inbound -Protocol TCP -LocalPort 8554 -Action Allow -Profile Private
    ```
 
-3. Find the Windows LAN IPv4 address with `ipconfig` (use the adapter on
+   If you only view the phone's stream on the same PC, keep `run.bat` and
+   `mediamtx.exe` running; there are no cameras configured by default.
+
+5. **Find the Windows LAN IPv4 address** with `ipconfig` (use the adapter on
    the same Wi-Fi/LAN as the phone, e.g. `192.168.1.50`) and confirm the
    listener is up:
 
@@ -92,17 +120,45 @@ runs both build workflows and attaches `car-counter-windows-x64.zip` and
    netstat -ano | findstr :8080
    ```
 
-4. Install the `vehicle-tracker-android-apk` artifact on the phone, connect
-   it to the same Wi-Fi/LAN, open Settings (gear icon), and enter:
+6. **Add the camera from the phone** — install `vehicle-tracker-android-apk`
+   on the phone, connect it to the same Wi-Fi/LAN, open Settings (gear
+   icon), and enter:
    - Server URL: `http://192.168.1.50:8080` (your PC's IP, no trailing slash)
    - API token: the `api_token` from step 1
 
+   Then open **Cameras -> Add camera**. Leave the type as **RTSP stream**,
+   tap the available `phone/stream` from the **Available streams** list (or
+   enter `rtsp://127.0.0.1:8554/phone/stream` manually), give it a name, and
+   tap **Save camera**. The camera is saved on the server and restored after
+   a restart.
+
+   Open the camera, wait for the preview, then use **Edit lines** to place
+   the counting line (drag the ends/middle, set IN/OUT direction) and
+   optionally a focus box. Cars are only counted after a line is saved.
+
    If the phone cannot connect, first open `http://<PC-IP>:8080/` in the
    phone browser. Check that the Windows network profile is Private, the
-   firewall rule is active, and router AP/client isolation is off.
+   firewall rules are active, and router AP/client isolation is off.
 
 Do not expose port 8080 directly to the internet; use a VPN/Tailscale or a
 tunnel if the phone is not on the same LAN.
+
+### Building the server on Windows from source
+
+Install the Rust MSVC toolchain, `ffmpeg`/`ffprobe`, and the ONNX Runtime
+release DLL (`onnxruntime.dll`). Set `ORT_DYLIB_PATH` to `onnxruntime.dll`,
+download `models/yolox_tiny.onnx`, then:
+
+```powershell
+cargo test --locked
+cargo build --release --locked
+set ORT_DYLIB_PATH=onnxruntime.dll
+target\release\car-counter.exe config\default.toml
+```
+
+RTSP and `file` sources work normally; `usb` uses DirectShow, with
+`url = "video=<device name>"` (for example `video=Integrated Camera`). Run
+`ffmpeg -f dshow -list_devices true -i dummy` to list device names.
 
 ## Configuration
 
