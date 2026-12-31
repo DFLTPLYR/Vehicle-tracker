@@ -3,6 +3,10 @@ name = "Vehicle-tracker"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "car-counter"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
