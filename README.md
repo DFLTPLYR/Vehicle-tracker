@@ -47,6 +47,45 @@ artifact containing `car-counter.exe`, `ffmpeg.exe`, `ffprobe.exe`,
 it, edit `config/default.toml`, and run `run.bat`. You can also trigger it
 manually from the Actions tab (`workflow_dispatch`).
 
+## Windows server to mobile (LAN)
+
+1. Extract the `car-counter-windows-x64` artifact and edit
+   `config/default.toml` to set a token:
+
+   ```toml
+   [server]
+   host = "0.0.0.0"
+   port = 8080
+   api_token = "choose-a-secret"
+   ```
+
+2. Run `run.bat`. On first launch allow `car-counter.exe` through Windows
+   Firewall on **Private networks**, or run this in an elevated PowerShell:
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "car-counter 8080" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow -Profile Private
+   ```
+
+3. Find the Windows LAN IPv4 address with `ipconfig` (use the adapter on
+   the same Wi-Fi/LAN as the phone, e.g. `192.168.1.50`) and confirm the
+   listener is up:
+
+   ```powershell
+   netstat -ano | findstr :8080
+   ```
+
+4. Install the `vehicle-tracker-android-apk` artifact on the phone, connect
+   it to the same Wi-Fi/LAN, open Settings (gear icon), and enter:
+   - Server URL: `http://192.168.1.50:8080` (your PC's IP, no trailing slash)
+   - API token: the `api_token` from step 1
+
+   If the phone cannot connect, first open `http://<PC-IP>:8080/` in the
+   phone browser. Check that the Windows network profile is Private, the
+   firewall rule is active, and router AP/client isolation is off.
+
+Do not expose port 8080 directly to the internet; use a VPN/Tailscale or a
+tunnel if the phone is not on the same LAN.
+
 ## Configuration
 
 `config/default.toml` (see file for all keys). Essentials:

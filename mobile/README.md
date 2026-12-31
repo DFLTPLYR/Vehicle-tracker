@@ -25,7 +25,9 @@ pushes touching `mobile/`, and uploads `vehicle-tracker-android-apk` from the
 Actions tab. The release APK is currently signed with the debug key.
 
 Default server URL preset is `http://192.168.1.3:8080` — change it in
-the app's settings (gear icon) to your server's LAN address.
+the app's settings (gear icon) to your server's LAN address. For the full
+Windows server + firewall + phone setup, see the root `README.md` section
+"Windows server to mobile (LAN)".
 
 Features:
 - **Cameras** — camera list with live status, MJPEG live preview with
