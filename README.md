@@ -169,6 +169,38 @@ RTSP and `file` sources work normally; `usb` uses DirectShow, with
 
 `config/default.toml` (see file for all keys). Essentials:
 
+- **Camera types (`source_type`)** — each camera in `[[cameras]]` (or
+  `POST /api/v1/cameras`, or the mobile **Add camera** form) has an `id`
+  (`[A-Za-z0-9_-]` only), optional `name`, `source_type`, `url`, optional
+  `enabled` (default `true`) and optional `lines`. Supported source types:
+
+  | `source_type` | `url` format / example | Notes |
+  | --- | --- | --- |
+  | `rtsp` | `rtsp://192.168.1.50:8554/phone/stream` | Standard RTSP stream (MediaMTX/Larix/phone/IP camera). `rtsps://` URLs are accepted too; `[video] transport` selects `tcp` (default) or `udp`. |
+  | `rtsps` | `rtsps://camera.example/live` | Secure RTSP stream; same validation as `rtsp`, use `rtsps://` for TLS. |
+  | `file` | `./data/clip.mp4` or `C:\videos\gate.mp4` | Local video file on the server, looped continuously for testing/replay. Must not be an `http(s)://` URL. |
+  | `v4l2` | `/dev/video0` | Linux V4L2 capture device (`/dev/videoN`). |
+  | `usb` | Linux: `/dev/video0`; Windows: `video=Integrated Camera` | USB camera. Linux uses V4L2 (`/dev/videoN`); Windows uses FFmpeg DirectShow (`video=<device name>`; run `ffmpeg -f dshow -list_devices true -i dummy` to list names). |
+
+  Example `POST /api/v1/cameras` body (mobile **Add camera** sends the same
+  fields):
+
+  ```json
+  {
+    "id": "gate-cam",
+    "name": "Gate camera",
+    "source_type": "rtsp",
+    "url": "rtsp://127.0.0.1:8554/phone/stream",
+    "enabled": true,
+    "lines": []
+  }
+  ```
+
+  `id` is fixed once created; `PATCH /api/v1/cameras/{id}` updates
+  `name`/`source_type`/`url`/`enabled`. A new camera has no counting lines
+  until you add them with the line editor or `PUT /api/v1/cameras/{id}/lines`.
+  Cameras added through the API/mobile app are stored in SQLite and restored
+  on restart.
 - `[mediamtx]` — control API URL (`api_url`, default `http://127.0.0.1:9997`)
   and RTSP base (`rtsp_url`, default `rtsp://127.0.0.1:8554`) used to list
   published streams in the mobile Add Camera screen.
@@ -213,7 +245,7 @@ RTSP and `file` sources work normally; `usb` uses DirectShow, with
 | `GET /` | Browser preview page (all cameras) |
 | `GET /preview/{id}` | MJPEG annotated stream (detection-rate FPS) |
 | `GET /api/health` | Service + per-camera status/FPS/inference ms |
-| `GET/POST /api/cameras`, `GET/PATCH/DELETE /api/cameras/{id}` | Camera CRUD (schemes validated: rtsp(s)://, local file, /dev/videoN or DirectShow `video=...`/`audio=...` on Windows) |
+| `GET/POST /api/cameras`, `GET/PATCH/DELETE /api/cameras/{id}` | Camera CRUD — see **Camera types (`source_type`)** under Configuration |
 | `POST /api/cameras/{id}/start|stop` | Start/stop that camera's pipeline |
 | `GET /api/cameras/{id}/detections` | Latest detections with track IDs |
 | `GET /api/cameras/{id}/snapshot.jpg` | Latest annotated frame as JPEG |

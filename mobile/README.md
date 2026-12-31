@@ -41,10 +41,14 @@ Features:
   type, address; saved to the backend via `POST /api/v1/cameras`) with an
   **Available streams** picker populated from MediaMTX (`GET
   /api/v1/rtsp/devices`; tap a stream to fill the form), delete camera with
-  confirmation, MJPEG
-  live preview with backend-drawn detection boxes, tap-to-zoom full-screen
-  landscape view with pinch zoom, live detections, today's counts, recent
-  cars, start/stop (with confirmation).
+  confirmation, MJPEG live preview with backend-drawn detection boxes,
+  tap-to-zoom full-screen landscape view with pinch zoom, live detections,
+  today's counts, recent cars, start/stop (with confirmation).
+  Add Camera source types: **RTSP stream** (`rtsp://192.168.x.x:8554/phone/stream`),
+  **Secure RTSP stream** (`rtsps://...`), **USB camera** (`/dev/video0` on
+  Linux or `video=Integrated Camera` on Windows), **Video capture device**
+  (`v4l2`, `/dev/video0`) and **Video file on server**
+  (`/path/on/server/video.mp4`).
 - **Gallery** — saved per-vehicle snapshots from all cameras in a 2-column
   grid with readable times, per-camera filter and full-screen zoomable
   viewer.

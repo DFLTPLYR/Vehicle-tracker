@@ -48,6 +48,13 @@ rtsp_url = "rtsp://127.0.0.1:8554"
 # No cameras by default. Add them from the mobile app (Cameras -> Add camera),
 # via POST /api/cameras, or define [[cameras]] below; cameras added from the
 # app are saved in SQLite and restored on restart.
+#
+# source_type / url examples:
+#   rtsp  -> "rtsp://127.0.0.1:8554/phone/stream"  (or rtsps://...)
+#   rtsps -> "rtsps://camera.example/live"
+#   file  -> "./data/clip.mp4" or "C:\videos\gate.mp4" (looped local file)
+#   v4l2  -> "/dev/video0" (Linux capture device)
+#   usb   -> "/dev/video0" (Linux) or "video=Integrated Camera" (Windows dshow)
 # [[cameras]]
 # id = "camera-01"
 # name = "Roadside camera"
