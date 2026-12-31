@@ -47,6 +47,10 @@ artifact containing `car-counter.exe`, `ffmpeg.exe`, `ffprobe.exe`,
 it, edit `config/default.toml`, and run `run.bat`. You can also trigger it
 manually from the Actions tab (`workflow_dispatch`).
 
+Pushing a version tag (for example `git tag v1.0.0 && git push origin v1.0.0`)
+runs both build workflows and attaches `car-counter-windows-x64.zip` and
+`vehicle-tracker-android.apk` to a GitHub Release (creating it if needed).
+
 ## Windows server to mobile (LAN)
 
 1. Extract the `car-counter-windows-x64` artifact and edit
