@@ -1,0 +1,136 @@
+# car-counter
+
+Vehicle detection and counting backend: RTSP/file/V4L2 video → YOLOX-Tiny
+(ONNX Runtime) → ByteTrack-style tracking → virtual-line counting → SQLite
+storage, exposed over a REST/WebSocket API with an MJPEG browser preview.
+
+Implements `PLAN.md` phases 1–8 in a single Rust crate (modules mirror the
+planned crates). YOLOX is Apache-2.0, so closed-source commercial use is fine.
+
+## Quick start (NixOS)
+
+```bash
+# model (official pre-exported ONNX, ~19 MB)
+curl -fL --create-dirs -o models/yolox_tiny.onnx \
+  https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_tiny.onnx
+sha256sum models/yolox_tiny.onnx
+# 427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7
+
+cd /storageBtw/Projects/car-counter   # must run inside the project dir
+nix run . -- config/default.toml     # or: nix build && ./result/bin/car-counter config/default.toml
+```
+
+Then open <http://127.0.0.1:8080/> for the live annotated preview, or call
+the API below. Edit `config/default.toml` to point `[[cameras]]` at your
+MediaMTX stream (`rtsp://127.0.0.1:8554/phone/stream`), a video file
+(`source_type = "file"`, looped for testing), or a `/dev/videoN` device.
+
+Plain cargo also works (`cargo run --release -- config/default.toml`) if
+`ffmpeg`/`ffprobe` are on PATH and `ORT_DYLIB_PATH` points at a compatible
+`libonnxruntime.so`. Note: inside `nix develop`, `cargo run` can fail to
+dlopen nixpkgs' newest ONNX Runtime (glibc pairing quirk in this nixpkgs);
+`nix build`/`nix run` is the supported path and sets `ORT_DYLIB_PATH` and
+ffmpeg for you.
+
+## Configuration
+
+`config/default.toml` (see file for all keys). Essentials:
+
+- `[detection]` — YOLOX-Tiny contract is fixed: 416×416 BGR raw 0–255 input,
+  gray-114 padding top-left, `[1,3549,85]` output decoded with strides
+  8/16/32. `confidence_threshold` doubles as ByteTrack's high threshold.
+- `[video] rotate_degrees` — clockwise correction (0/90/180/270) for
+  sideways phone streams (e.g. Larix portrait). Depends on how the phone
+  is mounted/held when streaming starts: check the preview puts the sky
+  on top, then pick 0/90/270 to match. Sideways vehicles are not
+  detected reliably, so upright matters.
+- `[tracking]` — enable for counting. Low detections (≥0.10) feed
+  ByteTrack's second matching stage; tracks expire after `max_lost_ms`.
+- `[detection] save_snapshots` — when true, the annotated JPEG is written to
+  `snapshot_dir/{camera_id}/{timestamp}_seq{N}_track{ID}.jpg` the first
+  frame each vehicle (track) appears. No built-in retention limit: prune
+  the directory yourself or the disk eventually fills.
+- Lines are relative (0.0–1.0). The database wins once lines are stored:
+  edit them with `PUT /api/cameras/{id}/lines`, not by editing TOML after
+  the first run. Direction `forward` means crossing from the right side of
+  the directed line to its left side (cross-product sign flip), `reverse`
+  the opposite. Each track counts at most once per line, after travelling
+  a 2%-of-frame-height dead zone past the line.
+- `[server] api_token` — when set, all routes except `/` require
+  `Authorization: Bearer <token>` (or `?token=` on `/preview` and `/ws`,
+  which browsers can't set headers on). Empty = open (localhost dev only).
+- Camera passwords in URLs are redacted from API responses and logs.
+- **Hot reload:** the config file is polled every second; valid changes are
+  applied without a restart — API token immediately, detection/tracking/
+  video changes by restarting camera pipelines, and cameras added/removed/
+  edited in `[[cameras]]`. Invalid edits are rejected (previous config
+  kept, error logged). Not reloadable: `server.host`/`port` and CORS
+  origins — those still need a restart.
+
+## API
+
+| Route | Purpose |
+| --- | --- |
+| `GET /` | Browser preview page (all cameras) |
+| `GET /preview/{id}` | MJPEG annotated stream (detection-rate FPS) |
+| `GET /api/health` | Service + per-camera status/FPS/inference ms |
+| `GET/POST /api/cameras`, `GET/PATCH/DELETE /api/cameras/{id}` | Camera CRUD (schemes validated: rtsp(s)://, local file, /dev/videoN) |
+| `POST /api/cameras/{id}/start|stop` | Start/stop that camera's pipeline |
+| `GET /api/cameras/{id}/detections` | Latest detections with track IDs |
+| `GET /api/cameras/{id}/snapshot.jpg` | Latest annotated frame as JPEG |
+| `GET /api/cameras/{id}/counts?period=hour\|day&from&to&direction&line_id` | Aggregated counts (Asia/Manila buckets) |
+| `GET/PUT /api/cameras/{id}/lines` | Counting lines |
+| `GET /api/events?camera_id&class&direction&from&to&limit&offset` | Crossing events (newest first) |
+| `WS /ws/cameras/{id}` | Live detection JSON per processed frame |
+
+## Deviations from PLAN.md (deliberate, simpler stacks)
+
+| Plan | Here | Why |
+| --- | --- | --- |
+| GStreamer (`gstreamer-app`) | `ffmpeg` subprocess → raw BGR24 pipe (`src/video.rs`) | Same RTSP/decode/reconnect behaviour, no native binding build |
+| OpenCV overlay/JPEG | Pure-Rust drawing + `image` JPEG (`src/overlay.rs`) | No libclang/OpenCV build; tiny built-in bitmap font for labels |
+| PostgreSQL + SQLx | SQLite (rusqlite, bundled) same tables (`src/storage.rs`) | Zero-server storage, counts survive restarts |
+| Cargo workspace, 8 crates | One crate, modules per concern | Less boilerplate; split later if it ever hurts |
+| ByteTrack crate (`trackforge`) | In-tree ByteTrack-style tracker (`src/tracking.rs`) | Constant-velocity prediction + two-stage IoU + time-based expiry, unit-tested |
+
+Everything else follows the plan: latest-frame slot between decode and
+inference, inference on a dedicated thread per camera, bounded storage
+queue (a full queue drops + logs events instead of stalling detection),
+tracker/counter reset with a new session id on reconnect, per-camera
+failure isolation.
+
+## Verification performed
+
+- `cargo test` — 20 unit tests: YOLOX decode against a known anchor,
+  cross-class NMS, tracker ID stability/low-stage/expiry, counter dead-zone
+  and direction, Manila bucket math, SQLite persistence/aggregation,
+  overlay JPEG encoding, URL redaction, config/source validation.
+- End-to-end on a generated clip of a real bus photo panned across the
+  frame: detected and tracked at 10 FPS (~16 ms inference on this machine),
+  one crossing counted and readable via `/counts` after a restart, MJPEG
+  preview and snapshot JPEGs streamed, WebSocket messages received,
+  auth 401s, camera CRUD/start/stop and multi-camera operation exercised.
+  Note YOLOX-Tiny calls that cropped bus a "truck" — expect class noise
+  from Tiny; check accuracy on your camera footage before trusting counts.
+- `nix build` succeeds; the wrapped binary runs without a dev shell.
+
+Not yet verified: a real MediaMTX/phone RTSP stream (no camera attached to
+the dev machine) and V4L2 input — both go through the same ffmpeg pipeline
+as the tested file source, but test them on your hardware first.
+
+## Layout
+
+```
+src/main.rs      bootstrap: config, DB worker, cameras, server
+src/config.rs    TOML config + source validation
+src/types.rs     Frame/Detection/BBox/CountingLine/CrossingEvent
+src/video.rs     ffprobe + ffmpeg ingest, reconnect/stall handling
+src/detect.rs    YOLOX preprocess/decode/NMS, ort session
+src/tracking.rs  ByteTrack-style tracker
+src/counting.rs  dead-zone line counter
+src/overlay.rs   box/label drawing, JPEG encode
+src/storage.rs   SQLite schema and queries
+src/camera.rs    per-camera inference thread + shared state
+src/api.rs       Axum routes, auth, MJPEG, WebSocket
+config/default.toml   flake.nix   models/ (download above)
+```
