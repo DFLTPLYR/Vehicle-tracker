@@ -123,20 +123,23 @@ pub fn draw_overlay(
     height: u32,
     detections: &[TrackedDetection],
     lines: &[CountingLine],
+    show_lines: bool,
     header: &str,
 ) {
     // Counting lines first (magenta, 2px).
-    for line in lines {
-        let x1 = line.x1 * width as f32;
-        let y1 = line.y1 * height as f32;
-        let x2 = line.x2 * width as f32;
-        let y2 = line.y2 * height as f32;
-        let steps = (((x2 - x1).abs()).max((y2 - y1).abs()) as i32).max(1);
-        for i in 0..=steps {
-            let t = i as f32 / steps as f32;
-            let x = (x1 + (x2 - x1) * t) as i32;
-            let y = (y1 + (y2 - y1) * t) as i32;
-            fill_rect(data, width, height, x, y, 2, 2, [255, 0, 255]);
+    if show_lines {
+        for line in lines {
+            let x1 = line.x1 * width as f32;
+            let y1 = line.y1 * height as f32;
+            let x2 = line.x2 * width as f32;
+            let y2 = line.y2 * height as f32;
+            let steps = (((x2 - x1).abs()).max((y2 - y1).abs()) as i32).max(1);
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let x = (x1 + (x2 - x1) * t) as i32;
+                let y = (y1 + (y2 - y1) * t) as i32;
+                fill_rect(data, width, height, x, y, 2, 2, [255, 0, 255]);
+            }
         }
     }
 
@@ -221,7 +224,7 @@ mod tests {
             confidence: 0.94,
             bbox: BBox::new(20.0, 30.0, 80.0, 50.0),
         };
-        draw_overlay(&mut data, w, h, &[det], &[], "FPS 5 12MS");
+        draw_overlay(&mut data, w, h, &[det], &[], true, "FPS 5 12MS");
         let jpeg = encode_jpeg(&data, w, h).unwrap();
         assert!(jpeg.len() > 200, "jpeg too small: {}", jpeg.len());
         assert_eq!(&jpeg[0..2], &[0xFF, 0xD8]); // JPEG SOI marker

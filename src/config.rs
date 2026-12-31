@@ -19,6 +19,8 @@ pub struct DetectionConfig {
     /// (track) appears. Needs tracking enabled for per-vehicle behaviour.
     pub save_snapshots: bool,
     pub snapshot_dir: String,
+    /// Draw counting lines on the annotated preview/snapshots.
+    pub show_lines: bool,
 }
 
 impl Default for DetectionConfig {
@@ -34,6 +36,7 @@ impl Default for DetectionConfig {
             ort_inter_threads: 1,
             save_snapshots: false,
             snapshot_dir: "data/snapshots".into(),
+            show_lines: true,
         }
     }
 }

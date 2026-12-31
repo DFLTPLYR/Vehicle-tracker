@@ -50,6 +50,8 @@ pub struct PipelineGlobals {
     pub video_cfg: VideoConfig,
     pub storage: Arc<Storage>,
     pub storage_tx: mpsc::Sender<CrossingEvent>,
+    /// Runtime toggle for drawing counting lines on frames.
+    pub show_lines: Arc<AtomicBool>,
 }
 
 pub struct CameraShared {
@@ -165,9 +167,12 @@ pub async fn start_camera(shared: &Arc<CameraShared>, globals: &PipelineGlobals)
         let det_cfg = globals.det_cfg.clone();
         let track_cfg = globals.track_cfg.clone();
         let storage_tx = globals.storage_tx.clone();
+        let show_lines = globals.show_lines.clone();
         std::thread::Builder::new()
             .name(format!("inference-{}", shared.id))
-            .spawn(move || inference_loop(shared, det_cfg, track_cfg, storage_tx, stop))
+            .spawn(move || {
+                inference_loop(shared, det_cfg, track_cfg, storage_tx, show_lines, stop)
+            })
             .expect("spawning inference thread")
     };
 
@@ -248,6 +253,7 @@ fn inference_loop(
     det_cfg: DetectionConfig,
     track_cfg: TrackingConfig,
     storage_tx: mpsc::Sender<CrossingEvent>,
+    show_lines: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) {
     let mut detector = match Detector::load(ort_env(), &det_cfg) {
@@ -386,6 +392,7 @@ fn inference_loop(
             frame.height,
             &tracked,
             &lines,
+            show_lines.load(Ordering::Relaxed),
             &header,
         );
         let jpeg = overlay::encode_jpeg(&buffer, frame.width, frame.height)

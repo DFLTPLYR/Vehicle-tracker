@@ -10,6 +10,8 @@ ort_inter_threads = 1
 # Save one annotated image per newly appearing vehicle (needs [tracking] enabled)
 save_snapshots = true
 snapshot_dir = "./data/snapshots"
+# Draw counting lines on the annotated preview and snapshots.
+show_lines = true
 
 [tracking]
 enabled = true

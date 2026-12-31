@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use axum::{
     Json, Router,
@@ -47,6 +48,7 @@ impl AppState {
             video_cfg: r.video_cfg.clone(),
             storage: self.globals.storage.clone(),
             storage_tx: self.globals.storage_tx.clone(),
+            show_lines: self.globals.show_lines.clone(),
         }
     }
 }
@@ -422,6 +424,28 @@ async fn counts(
     Ok(Json(
         serde_json::json!({ "camera_id": id, "period": period, "buckets": list }),
     ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SettingsPatch {
+    #[serde(default)]
+    pub show_lines: Option<bool>,
+}
+
+async fn get_settings(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "show_lines": state.globals.show_lines.load(Ordering::Relaxed),
+    }))
+}
+
+async fn put_settings(
+    State(state): State<AppState>,
+    Json(body): Json<SettingsPatch>,
+) -> Json<serde_json::Value> {
+    if let Some(v) = body.show_lines {
+        state.globals.show_lines.store(v, Ordering::Relaxed);
+    }
+    get_settings(State(state)).await
 }
 
 async fn get_lines(

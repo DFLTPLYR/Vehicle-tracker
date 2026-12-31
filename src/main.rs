@@ -11,6 +11,7 @@ mod video;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result};
 use tokio::sync::{RwLock, mpsc};
@@ -73,6 +74,7 @@ async fn main() -> Result<()> {
         video_cfg: cfg.video.clone(),
         storage: Arc::clone(&storage),
         storage_tx,
+        show_lines: Arc::new(AtomicBool::new(cfg.detection.show_lines)),
     };
 
     let mut cameras: HashMap<String, Arc<CameraShared>> = HashMap::new();
@@ -239,6 +241,12 @@ async fn reload_watcher(state: AppState, path: std::path::PathBuf, initial: AppC
 async fn apply_config(state: &AppState, old: &AppConfig, new: AppConfig) {
     *state.api_token.write().await = new.server.api_token.clone();
 
+    if old.detection.show_lines != new.detection.show_lines {
+        state
+            .globals
+            .show_lines
+            .store(new.detection.show_lines, std::sync::atomic::Ordering::Relaxed);
+    }
     let new_runtime = RuntimeCfg {
         det_cfg: new.detection.clone(),
         track_cfg: new.tracking.clone(),
