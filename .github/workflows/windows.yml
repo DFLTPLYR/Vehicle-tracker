@@ -1,0 +1,79 @@
+name: Windows build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      ONNXRUNTIME_VERSION: "1.32.0"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Download ONNX Runtime
+        shell: pwsh
+        run: |
+          $url = "https://github.com/microsoft/onnxruntime/releases/download/v$env:ONNXRUNTIME_VERSION/onnxruntime-win-x64-$env:ONNXRUNTIME_VERSION.zip"
+          Invoke-WebRequest $url -OutFile onnxruntime.zip
+          Expand-Archive onnxruntime.zip -DestinationPath ort
+
+      - name: Download FFmpeg
+        shell: pwsh
+        run: |
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip"
+          Invoke-WebRequest $url -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg
+
+      - name: Download model
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force models | Out-Null
+          $url = "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_tiny.onnx"
+          Invoke-WebRequest $url -OutFile models/yolox_tiny.onnx
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $dist = "dist/car-counter-windows-x64"
+          New-Item -ItemType Directory -Force "$dist/config", "$dist/models" | Out-Null
+          Copy-Item target/release/car-counter.exe $dist
+          $dll = Get-ChildItem ort -Recurse -Filter onnxruntime.dll | Select-Object -First 1
+          Copy-Item $dll.FullName $dist
+          foreach ($exe in "ffmpeg.exe", "ffprobe.exe") {
+            $found = Get-ChildItem ffmpeg -Recurse -Filter $exe |
+              Where-Object { $_.DirectoryName -like "*\bin" } |
+              Select-Object -First 1
+            Copy-Item $found.FullName $dist
+          }
+          Copy-Item config/default.toml "$dist/config/default.toml"
+          Copy-Item models/yolox_tiny.onnx "$dist/models/yolox_tiny.onnx"
+          $runBat = @(
+            '@echo off'
+            'cd /d "%~dp0"'
+            'set "ORT_DYLIB_PATH=%~dp0onnxruntime.dll"'
+            'car-counter.exe config\default.toml'
+            'pause'
+          ) -join "`r`n"
+          Set-Content -Encoding ascii "$dist/run.bat" $runBat
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: car-counter-windows-x64
+          path: dist/car-counter-windows-x64
