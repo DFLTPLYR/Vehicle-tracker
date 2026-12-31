@@ -94,6 +94,46 @@ impl Tracker {
         pairs
     }
 
+    /// Fallback matching for fast-moving / box-jittering vehicles whose IoU
+    /// drops below threshold between frames. Matches by centre distance
+    /// relative to average box size.
+    fn match_center(
+        tracks: &[Track],
+        dets: &[&Detection],
+        predicted: &[BBox],
+        max_dist_ratio: f32,
+    ) -> Vec<(usize, usize)> {
+        let mut candidates: Vec<(f32, usize, usize)> = Vec::new();
+        for (ti, _) in tracks.iter().enumerate() {
+            let pb = predicted[ti];
+            let (px, py) = (pb.cx(), pb.y + pb.height / 2.0);
+            for (di, det) in dets.iter().enumerate() {
+                let db = det.bbox;
+                let size = ((pb.width + db.width) / 2.0)
+                    .max((pb.height + db.height) / 2.0)
+                    .max(1.0);
+                let dx = db.cx() - px;
+                let dy = (db.y + db.height / 2.0) - py;
+                let ratio = (dx * dx + dy * dy).sqrt() / size;
+                if ratio <= max_dist_ratio {
+                    candidates.push((ratio, ti, di));
+                }
+            }
+        }
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut used_t = vec![false; tracks.len()];
+        let mut used_d = vec![false; dets.len()];
+        let mut pairs = Vec::new();
+        for (_, ti, di) in candidates {
+            if !used_t[ti] && !used_d[di] {
+                used_t[ti] = true;
+                used_d[di] = true;
+                pairs.push((ti, di));
+            }
+        }
+        pairs
+    }
+
     fn apply(track: &mut Track, det: &Detection, now_ms: i64) {
         let dt = ((now_ms - track.last_seen_ms).max(1) as f32) / 1000.0;
         let vx = (det.bbox.cx() - track.bbox.cx()) / dt;
@@ -152,13 +192,45 @@ impl Tracker {
         let matched_low: std::collections::HashSet<usize> =
             stage2.iter().map(|&(_, d)| d).collect();
 
+        // Stage 3: centre-distance fallback for unmatched tracks vs unmatched
+        // high detections (fast vehicles move too far for IoU between frames).
+        let stage2_t: std::collections::HashSet<usize> =
+            stage2.iter().map(|&(t, _)| t).collect();
+        let unmatched_tracks: Vec<usize> = (0..self.tracks.len())
+            .filter(|i| !matched_t.contains(i) && !stage2_t.contains(i))
+            .collect();
+        let unmatched_high: Vec<usize> = (0..high.len())
+            .filter(|i| !matched_high.contains(i))
+            .collect();
+        let fallback = if unmatched_tracks.is_empty() || unmatched_high.is_empty() {
+            Vec::new()
+        } else {
+            let ft: Vec<Track> = unmatched_tracks.iter().map(|&i| self.tracks[i].clone()).collect();
+            let fp: Vec<BBox> = unmatched_tracks.iter().map(|&i| predicted[i]).collect();
+            let fd: Vec<&Detection> = unmatched_high.iter().map(|&i| &high[i]).collect();
+            Self::match_center(&ft, &fd, &fp, 1.25)
+                .into_iter()
+                .map(|(t, d)| (unmatched_tracks[t], unmatched_high[d]))
+                .collect::<Vec<(usize, usize)>>()
+        };
+        let matched_high_all: std::collections::HashSet<usize> = matched_high
+            .iter()
+            .copied()
+            .chain(fallback.iter().map(|&(_, d)| d))
+            .collect();
+
         let mut out: Vec<TrackedDetection> = Vec::new();
-        for &(ti, di) in stage1.iter().chain(stage2.iter()) {
-            let det = if stage1.iter().any(|&(t, _)| t == ti) {
-                high[di].clone()
-            } else {
-                low[di].clone()
-            };
+        let mut matched: Vec<(usize, Detection)> = Vec::new();
+        for &(ti, di) in &stage1 {
+            matched.push((ti, high[di].clone()));
+        }
+        for &(ti, di) in &stage2 {
+            matched.push((ti, low[di].clone()));
+        }
+        for &(ti, di) in &fallback {
+            matched.push((ti, high[di].clone()));
+        }
+        for (ti, det) in matched {
             let track = &mut self.tracks[ti];
             Self::apply(track, &det, now_ms);
             out.push(TrackedDetection {
@@ -171,7 +243,7 @@ impl Tracker {
 
         // New tracks only from unmatched high detections.
         for (di, det) in high.iter().enumerate() {
-            if matched_high.contains(&di) {
+            if matched_high_all.contains(&di) {
                 continue;
             }
             let mut votes = [0u32; 4];
@@ -256,6 +328,15 @@ mod tests {
         // 3s later (past max_lost_ms) same spot gets a fresh id.
         let b = tr.update(&[det(VehicleClass::Car, 0.9, 0.0)], &[], 3000);
         assert_ne!(a[0].track_id, b[0].track_id);
+    }
+
+    #[test]
+    fn keeps_id_when_fast_car_iou_drops() {
+        let mut tr = Tracker::new(&cfg());
+        let a = tr.update(&[det(VehicleClass::Car, 0.9, 0.0)], &[], 0);
+        // Shift by 95px in 80ms: IoU ~0.03 (< 0.25) but within 1.25 box widths.
+        let b = tr.update(&[det(VehicleClass::Car, 0.85, 95.0)], &[], 80);
+        assert_eq!(a[0].track_id, b[0].track_id);
     }
 
     #[test]
