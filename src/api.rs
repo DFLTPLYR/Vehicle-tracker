@@ -18,6 +18,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use chrono::{NaiveDateTime, TimeZone, Utc};
 use futures_util::StreamExt;
 use serde::Deserialize;
 use tokio::sync::RwLock;
@@ -625,8 +626,162 @@ async fn preview(State(state): State<AppState>, Path(id): Path<String>) -> Respo
         })
 }
 
+/// Parse a saved snapshot filename `{stamp}_seq{N}_track{M}.jpg` where
+/// stamp is `%Y%m%dT%H%M%S` + 3-digit millis (UTC, see camera::save_snapshot).
+pub fn parse_snapshot_filename(name: &str) -> Option<(chrono::DateTime<Utc>, u64, u64)> {
+    let stem = name.strip_suffix(".jpg")?;
+    let mut parts = stem.split('_');
+    let stamp = parts.next()?;
+    let seq: u64 = parts.next()?.strip_prefix("seq")?.parse().ok()?;
+    let track: u64 = parts.next()?.strip_prefix("track")?.parse().ok()?;
+    if parts.next().is_some() || stamp.len() != 18 {
+        return None;
+    }
+    let (base, millis) = stamp.split_at(15);
+    let naive = NaiveDateTime::parse_from_str(base, "%Y%m%dT%H%M%S").ok()?;
+    let ms: i64 = millis.parse().ok()?;
+    Some((
+        Utc.from_utc_datetime(&(naive + chrono::Duration::milliseconds(ms))),
+        seq,
+        track,
+    ))
+}
+
+pub fn valid_snapshot_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() > 4
+        && name.ends_with(".jpg")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+}
+
+/// Saved snapshot files for a camera, newest first (filename sorts by time).
+pub fn list_snapshot_files(camera_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(camera_dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().is_some_and(|x| x == "jpg")
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(valid_snapshot_filename)
+        })
+        .collect();
+    files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    files
+}
+
+async fn camera_snapshot_dir(state: &AppState, camera_id: &str) -> std::path::PathBuf {
+    std::path::Path::new(&state.runtime.read().await.det_cfg.snapshot_dir).join(camera_id)
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct SnapshotsQuery {
+    #[serde(default)]
+    pub limit: Option<i64>,
+    #[serde(default)]
+    pub offset: Option<i64>,
+}
+
+async fn list_snapshots(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<SnapshotsQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if get_camera(&state, &id).await.is_none() {
+        return Err(not_found("camera"));
+    }
+    let dir = camera_snapshot_dir(&state, &id).await;
+    let files = list_snapshot_files(&dir);
+    let total = files.len() as i64;
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let offset = q.offset.unwrap_or(0).max(0);
+    let page: Vec<serde_json::Value> = files
+        .into_iter()
+        .skip(offset as usize)
+        .take(limit as usize)
+        .map(|path| {
+            let filename = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
+            let parsed = parse_snapshot_filename(&filename);
+            serde_json::json!({
+                "filename": filename,
+                "url": format!("/api/v1/cameras/{id}/snapshots/{filename}"),
+                "captured_at": parsed.as_ref().map(|(t, _, _)| t.to_rfc3339()),
+                "frame_seq": parsed.as_ref().map(|(_, s, _)| *s),
+                "track_id": parsed.as_ref().map(|(_, _, t)| *t),
+                "size_bytes": std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+            })
+        })
+        .collect();
+    Ok(Json(serde_json::json!({
+        "camera_id": id,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "snapshots": page,
+    })))
+}
+
+async fn download_snapshot(
+    State(state): State<AppState>,
+    Path((id, file)): Path<(String, String)>,
+) -> Response {
+    if get_camera(&state, &id).await.is_none() {
+        return not_found("camera").into_response();
+    }
+    if !valid_snapshot_filename(&file) {
+        return err(StatusCode::BAD_REQUEST, "invalid snapshot filename").into_response();
+    }
+    let path = camera_snapshot_dir(&state, &id).await.join(&file);
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "image/jpeg")],
+            Body::from(bytes),
+        )
+            .into_response(),
+        Err(_) => not_found("snapshot").into_response(),
+    }
+}
+
+async fn openapi() -> ([(axum::http::HeaderName, &'static str); 1], &'static str) {
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        include_str!("../docs/openapi.json"),
+    )
+}
+
+fn url_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 async fn index(State(state): State<AppState>) -> Response {
     let cams = state.cameras.read().await;
+    // Browsers can't send Authorization headers on <img>/link loads, so
+    // pass the token as a query param when one is configured (mobile view).
+    let token = state.api_token.read().await.clone();
+    let auth_suffix = if token.is_empty() {
+        String::new()
+    } else {
+        format!("?token={}", url_encode(&token))
+    };
     let mut items = String::new();
     let mut previews = String::new();
     let mut ids: Vec<&String> = cams.keys().collect();
@@ -634,19 +789,19 @@ async fn index(State(state): State<AppState>) -> Response {
     for id in ids {
         let cam = &cams[id];
         items.push_str(&format!(
-            "<li>{} ({}) — <a href=\"/api/cameras/{id}\">api</a></li>\n",
+            "<li>{} ({}) — <a href=\"/api/cameras/{id}{auth_suffix}\">api</a></li>\n",
             cam.id,
             cam.status()
         ));
         previews.push_str(&format!(
-            "<h2>{}</h2><img src=\"/preview/{id}\" style=\"max-width:100%\"><br>\n",
+            "<h2>{}</h2><img src=\"/preview/{id}{auth_suffix}\" style=\"max-width:100%\"><br>\n",
             cam.id
         ));
     }
     let html = format!(
         "<!DOCTYPE html><html><head><title>car-counter</title></head><body>
 <h1>car-counter</h1><ul>{items}</ul>{previews}
-<p>API: <a href=\"/api/health\">/api/health</a> · WebSocket: /ws/cameras/&#123;id&#125;</p>
+<p>API: <a href=\"/api/health{auth_suffix}\">/api/health</a> · WebSocket: /ws/cameras/&#123;id&#125;</p>
 </body></html>"
     );
     (
@@ -668,22 +823,35 @@ pub fn router(state: AppState, cors_origins: &[String]) -> Router {
         CorsLayer::new().allow_origin(AllowOrigin::list(origins))
     };
 
+    // API routes are mounted at both /api (legacy) and /api/v1 (canonical
+    // for mobile clients); handlers are shared via nest().
+    fn api_routes() -> Router<AppState> {
+        Router::new()
+            .route("/health", get(health))
+            .route("/cameras", get(list_cameras).post(create_camera))
+            .route(
+                "/cameras/{id}",
+                get(get_one_camera)
+                    .patch(patch_camera)
+                    .delete(delete_camera),
+            )
+            .route("/cameras/{id}/start", post(start_one))
+            .route("/cameras/{id}/stop", post(stop_one))
+            .route("/cameras/{id}/detections", get(latest_detections))
+            .route("/cameras/{id}/snapshot.jpg", get(snapshot))
+            .route("/cameras/{id}/snapshots", get(list_snapshots))
+            .route("/cameras/{id}/snapshots/{file}", get(download_snapshot))
+            .route("/cameras/{id}/counts", get(counts))
+            .route("/cameras/{id}/lines", get(get_lines).put(put_lines))
+            .route("/settings", get(get_settings).put(put_settings))
+            .route("/events", get(events))
+            .route("/openapi.json", get(openapi))
+            .route("/ws/cameras/{id}", get(ws_detections))
+    }
+
     let protected = Router::new()
-        .route("/api/health", get(health))
-        .route("/api/cameras", get(list_cameras).post(create_camera))
-        .route(
-            "/api/cameras/{id}",
-            get(get_one_camera)
-                .patch(patch_camera)
-                .delete(delete_camera),
-        )
-        .route("/api/cameras/{id}/start", post(start_one))
-        .route("/api/cameras/{id}/stop", post(stop_one))
-        .route("/api/cameras/{id}/detections", get(latest_detections))
-        .route("/api/cameras/{id}/snapshot.jpg", get(snapshot))
-        .route("/api/cameras/{id}/counts", get(counts))
-        .route("/api/cameras/{id}/lines", get(get_lines).put(put_lines))
-        .route("/api/events", get(events))
+        .nest("/api", api_routes())
+        .nest("/api/v1", api_routes())
         .route("/ws/cameras/{id}", get(ws_detections))
         .route("/preview/{id}", get(preview))
         .layer(middleware::from_fn_with_state(state.clone(), auth));
@@ -693,4 +861,66 @@ pub fn router(state: AppState, cors_origins: &[String]) -> Router {
         .merge(protected)
         .layer(cors)
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_snapshot_filenames() {
+        let (t, seq, track) =
+            parse_snapshot_filename("20261231T061928739_seq78_track1.jpg").unwrap();
+        assert_eq!((seq, track), (78, 1));
+        assert_eq!(
+            t.format("%Y-%m-%dT%H:%M:%S%.3f").to_string(),
+            "2026-12-31T06:19:28.739"
+        );
+        assert!(parse_snapshot_filename("20261231_seq78_track1.jpg").is_none());
+        assert!(parse_snapshot_filename("holiday.jpg").is_none());
+        assert!(parse_snapshot_filename("20261231T061928739_seq78.jpg").is_none());
+    }
+
+    #[test]
+    fn snapshot_filenames_reject_traversal() {
+        assert!(valid_snapshot_filename(
+            "20261231T061928739_seq78_track1.jpg"
+        ));
+        assert!(!valid_snapshot_filename("../secret.jpg"));
+        assert!(!valid_snapshot_filename("a/b.jpg"));
+        assert!(!valid_snapshot_filename("a\\b.jpg"));
+        assert!(!valid_snapshot_filename("notes.txt"));
+        assert!(!valid_snapshot_filename(".jpg"));
+    }
+
+    #[test]
+    fn lists_snapshots_newest_first() {
+        let dir = std::env::temp_dir().join("car-counter-test-gallery");
+        let cam = dir.join("camera-01");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&cam).unwrap();
+        for name in [
+            "20261231T060000000_seq1_track1.jpg",
+            "20261231T061000000_seq2_track1.jpg",
+            "20261231T060500000_seq3_track2.jpg",
+            "not-a-snapshot.txt",
+            "noext",
+        ] {
+            std::fs::write(cam.join(name), b"x").unwrap();
+        }
+        let files = list_snapshot_files(&cam);
+        let names: Vec<String> = files
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "20261231T061000000_seq2_track1.jpg",
+                "20261231T060500000_seq3_track2.jpg",
+                "20261231T060000000_seq1_track1.jpg",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
