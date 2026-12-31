@@ -156,6 +156,11 @@ set ORT_DYLIB_PATH=onnxruntime.dll
 target\release\car-counter.exe config\default.toml
 ```
 
+`run.bat` is kept at the repo root and copied into the Windows release
+package by `.github/workflows/windows.yml` (use it when you place the exe
+next to `config\`, `models\`, `ffmpeg.exe`/`ffprobe.exe`, and
+`onnxruntime.dll`).
+
 RTSP and `file` sources work normally; `usb` uses DirectShow, with
 `url = "video=<device name>"` (for example `video=Integrated Camera`). Run
 `ffmpeg -f dshow -list_devices true -i dummy` to list device names.

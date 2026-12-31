@@ -64,14 +64,13 @@ jobs:
           }
           Copy-Item config/default.toml "$dist/config/default.toml"
           Copy-Item models/yolox_tiny.onnx "$dist/models/yolox_tiny.onnx"
-          $runBat = @(
-            '@echo off'
-            'cd /d "%~dp0"'
-            'set "ORT_DYLIB_PATH=%~dp0onnxruntime.dll"'
-            'car-counter.exe config\default.toml'
-            'pause'
-          ) -join "`r`n"
-          Set-Content -Encoding ascii "$dist/run.bat" $runBat
+          Copy-Item run.bat "$dist/run.bat"
+          if (!(Test-Path "$dist/run.bat")) {
+            throw "run.bat was not copied into the Windows package"
+          }
+          if (!(Test-Path "$dist/car-counter.exe")) {
+            throw "car-counter.exe was not copied into the Windows package"
+          }
           Compress-Archive -Path $dist -DestinationPath car-counter-windows-x64.zip
 
       - uses: actions/upload-artifact@v4
