@@ -17,10 +17,14 @@ fn manila() -> FixedOffset {
     FixedOffset::east_opt(8 * 3600).unwrap()
 }
 
-/// Truncate `ts` to its hour/day bucket in Asia/Manila (+08), formatted with offset.
+/// Truncate `ts` to its hour/day/month bucket in Asia/Manila (+08), formatted with offset.
 pub fn bucket_start(ts: DateTime<Utc>, period: &str) -> String {
     let local = ts.with_timezone(&manila());
-    let bucket = if period == "day" {
+    let bucket = if period == "month" {
+        manila()
+            .with_ymd_and_hms(local.year(), local.month(), 1, 0, 0, 0)
+            .single()
+    } else if period == "day" {
         manila()
             .with_ymd_and_hms(local.year(), local.month(), local.day(), 0, 0, 0)
             .single()
@@ -91,6 +95,17 @@ impl Storage {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA).context("creating schema")?;
+        // Backfill monthly buckets for databases created before "month" existed.
+        conn.execute_batch(
+            "INSERT INTO vehicle_counts
+                (camera_id, line_id, line_name, vehicle_class, direction, period, bucket_start, count)
+             SELECT camera_id, line_id, line_name, vehicle_class, direction, 'month',
+                    substr(bucket_start, 1, 7) || '-01T00:00:00+08:00', SUM(count)
+             FROM vehicle_counts WHERE period='hour'
+             GROUP BY camera_id, line_id, line_name, vehicle_class, direction, substr(bucket_start, 1, 7)
+             ON CONFLICT(camera_id, line_id, line_name, vehicle_class, direction, period, bucket_start)
+             DO UPDATE SET count=excluded.count",
+        )?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -189,7 +204,7 @@ impl Storage {
                 ev.occurred_at.to_rfc3339(),
             ],
         )?;
-        for period in ["hour", "day"] {
+        for period in ["hour", "day", "month"] {
             tx.execute(
                 "INSERT INTO vehicle_counts (camera_id, line_id, line_name, vehicle_class, direction, period, bucket_start, count)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,1)
@@ -354,9 +369,11 @@ mod tests {
         let ts = Utc.with_ymd_and_hms(2026, 12, 31, 5, 30, 0).unwrap();
         assert_eq!(bucket_start(ts, "hour"), "2026-12-31T13:00:00+08:00");
         assert_eq!(bucket_start(ts, "day"), "2026-12-31T00:00:00+08:00");
+        assert_eq!(bucket_start(ts, "month"), "2026-12-01T00:00:00+08:00");
         // 2026-12-31T17:00Z = 2027-01-01 01:00 in Manila.
         let ts2 = Utc.with_ymd_and_hms(2026, 12, 31, 17, 0, 0).unwrap();
         assert_eq!(bucket_start(ts2, "day"), "2027-01-01T00:00:00+08:00");
+        assert_eq!(bucket_start(ts2, "month"), "2027-01-01T00:00:00+08:00");
     }
 
     #[test]
@@ -411,6 +428,12 @@ mod tests {
             .counts("camera-01", "day", None, None, None, None)
             .unwrap();
         assert_eq!(days.len(), 2);
+
+        let months = storage
+            .counts("camera-01", "month", None, None, None, None)
+            .unwrap();
+        assert_eq!(months.len(), 2);
+        assert_eq!(months[0].0, "2026-12-01T00:00:00+08:00");
 
         let events = storage
             .events(Some("camera-01"), None, None, None, None, 10, 0)

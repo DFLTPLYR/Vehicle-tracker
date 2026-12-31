@@ -373,10 +373,10 @@ async fn counts(
         return Err(not_found("camera"));
     }
     let period = q.period.as_deref().unwrap_or("hour");
-    if period != "hour" && period != "day" {
+    if !matches!(period, "hour" | "day" | "month") {
         return Err(err(
             StatusCode::BAD_REQUEST,
-            "period must be 'hour' or 'day'",
+            "period must be 'hour', 'day', or 'month'",
         ));
     }
     let rows = state
