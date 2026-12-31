@@ -17,14 +17,28 @@ curl -fL --create-dirs -o models/yolox_tiny.onnx \
 sha256sum models/yolox_tiny.onnx
 # 427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7
 
-cd /storageBtw/Projects/car-counter   # must run inside the project dir
+cd /storageBtw/Projects/Vehicle-tracker   # must run inside the project dir
 nix run . -- config/default.toml     # or: nix build && ./result/bin/car-counter config/default.toml
 ```
 
-Then open <http://127.0.0.1:8080/> for the live annotated preview, or call
-the API below. Edit `config/default.toml` to point `[[cameras]]` at your
-MediaMTX stream (`rtsp://127.0.0.1:8554/phone/stream`), a video file
-(`source_type = "file"`, looped for testing), or a `/dev/videoN` device.
+Or use the `justfile` (the Nix dev shell includes the backend toolchain,
+Flutter, Java 17 and the Android SDK; recipes re-enter `nix develop`
+automatically):
+
+```bash
+just build-backend   # target/release/car-counter
+just build-mobile    # mobile APK -> ./vehicle-tracker-android.apk
+just run             # backend with config/default.toml
+just run-mobile      # Flutter app on a connected phone/emulator
+just test            # cargo test + flutter test
+```
+
+Then open <http://127.0.0.1:8080/> or use the API below. By default no
+cameras are configured: add one from the mobile app (Cameras -> Add camera)
+or `POST /api/cameras`; those cameras are stored in SQLite and restored on
+restart. You can also define `[[cameras]]` in `config/default.toml` (for
+example an RTSP stream like `rtsp://127.0.0.1:8554/phone/stream`, a looped
+`file`, or a `/dev/videoN` device).
 
 Plain cargo also works (`cargo run --release -- config/default.toml`) if
 `ffmpeg`/`ffprobe` are on PATH and `ORT_DYLIB_PATH` points at a compatible
@@ -94,6 +108,9 @@ tunnel if the phone is not on the same LAN.
 
 `config/default.toml` (see file for all keys). Essentials:
 
+- `[mediamtx]` — control API URL (`api_url`, default `http://127.0.0.1:9997`)
+  and RTSP base (`rtsp_url`, default `rtsp://127.0.0.1:8554`) used to list
+  published streams in the mobile Add Camera screen.
 - `[detection]` — YOLOX-Tiny contract is fixed: 416×416 BGR raw 0–255 input,
   gray-114 padding top-left, `[1,3549,85]` output decoded with strides
   8/16/32. `confidence_threshold` doubles as ByteTrack's high threshold.
@@ -139,12 +156,15 @@ tunnel if the phone is not on the same LAN.
 | `POST /api/cameras/{id}/start|stop` | Start/stop that camera's pipeline |
 | `GET /api/cameras/{id}/detections` | Latest detections with track IDs |
 | `GET /api/cameras/{id}/snapshot.jpg` | Latest annotated frame as JPEG |
+| `GET /api/cameras/{id}/frame.jpg` | Latest clean (unannotated) frame as JPEG (line editor) |
 | `GET /api/cameras/{id}/snapshots` | Saved per-vehicle snapshots (paginated, newest first) |
 | `GET /api/cameras/{id}/snapshots/{file}` | Download one saved snapshot |
 | `GET /api/v1/...` | All `/api/...` routes also mounted (canonical for mobile clients) |
 | `GET /api/v1/openapi.json` | OpenAPI 3 spec (`docs/openapi.json`) |
 | `GET /api/cameras/{id}/counts?period=hour\|day\|month&from&to&direction&line_id` | Aggregated counts (Asia/Manila buckets) |
+| `GET /api/rtsp/devices` | Published MediaMTX streams for the mobile Add Camera picker (`[mediamtx]` config) |
 | `GET/PUT /api/cameras/{id}/lines` | Counting lines |
+| `GET/PUT /api/cameras/{id}/focus` | Detection focus area (normalized box, `null` = whole frame); detections outside are ignored |
 | `GET/PUT /api/settings` | Runtime display settings (`show_lines`) |
 | `GET /api/events?camera_id&class&direction&from&to&limit&offset` | Crossing events (newest first) |
 | `WS /ws/cameras/{id}` | Live detection JSON per processed frame |
