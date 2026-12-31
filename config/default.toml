@@ -1,0 +1,52 @@
+[detection]
+model = "./models/yolox_tiny.onnx"
+input_size = 416
+confidence_threshold = 0.40
+nms_iou_threshold = 0.45
+max_fps = 5
+width = 1280
+ort_intra_threads = 4
+ort_inter_threads = 1
+# Save one annotated image per newly appearing vehicle (needs [tracking] enabled)
+save_snapshots = true
+snapshot_dir = "./data/snapshots"
+
+[tracking]
+enabled = true
+low_score_threshold = 0.10
+max_lost_ms = 2000
+iou_threshold = 0.25
+
+[video]
+# Phone mounted in landscape streams upright with 0. If the preview ever
+# comes in sideways, try 90 or 270 (whichever puts the sky on top).
+rotate_degrees = 0
+ffmpeg_path = "ffmpeg"
+ffprobe_path = "ffprobe"
+reconnect = true
+transport = "tcp"
+stall_timeout_seconds = 5
+max_backoff_seconds = 10
+
+[server]
+host = "127.0.0.1"
+port = 8080
+# Set to require `Authorization: Bearer <token>` (or ?token= for /preview and /ws) on all endpoints.
+api_token = ""
+cors_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
+
+[database]
+path = "data/car-counter.db"
+
+[[cameras]]
+id = "camera-01"
+name = "Roadside camera"
+source_type = "rtsp"
+url = "rtsp://127.0.0.1:8554/phone/stream"
+
+[[cameras.lines]]
+name = "main"
+x1 = 0.0
+y1 = 0.5
+x2 = 1.0
+y2 = 0.5
