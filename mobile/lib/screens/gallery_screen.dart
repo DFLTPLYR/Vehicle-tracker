@@ -3,11 +3,13 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../api_client.dart';
+import '../format.dart';
 import '../lazy_image.dart';
+import '../snapshot_viewer.dart';
 
-/// App-wide gallery of saved per-vehicle snapshots across all cameras, with
+/// App-wide gallery of saved per-vehicle pictures across all cameras, with
 /// a per-camera filter. When [fixedCameraId] is given it only shows that
-/// camera (the camera detail "Saved" button reuses this).
+/// camera.
 class GalleryScreen extends StatefulWidget {
   final ApiClient client;
   final String? fixedCameraId;
@@ -75,7 +77,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = friendlyError(e);
         _loading = false;
       });
     }
@@ -87,29 +89,24 @@ class _GalleryScreenState extends State<GalleryScreen> {
   Future<Uint8List> _bytes(_GalleryEntry e) =>
       _bytesByUrl(e.item['url'].toString());
 
+  String _cameraName(String id) {
+    for (final c in _cameras) {
+      if (c['id'].toString() == id) {
+        return c['name']?.toString() ?? id;
+      }
+    }
+    return id;
+  }
+
   void _open(_GalleryEntry e) {
-    showDialog<void>(
-      context: context,
-      builder: (_) => Dialog(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            FutureBuilder<Uint8List>(
-              future: _bytes(e),
-              builder: (context, snap) {
-                if (snap.hasData) return Image.memory(snap.data!, fit: BoxFit.contain);
-                if (snap.hasError) return Padding(padding: const EdgeInsets.all(24), child: Text('${snap.error}'));
-                return const Padding(padding: EdgeInsets.all(32), child: CircularProgressIndicator());
-              },
-            ),
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Text(
-                '${e.cameraId}\n${e.item['captured_at'] ?? ''}\n${e.item['filename']}',
-                textAlign: TextAlign.center,
-              ),
-            ),
-          ],
+    final when = friendlyTime(e.item['captured_at']?.toString());
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SnapshotViewer(
+          image: _bytes(e),
+          title: when.isEmpty ? 'Saved picture' : when,
+          subtitle: _cameraName(e.cameraId),
         ),
       ),
     );
@@ -154,57 +151,104 @@ class _GalleryScreenState extends State<GalleryScreen> {
             ),
           ),
         Expanded(
-          child: _error != null
-              ? Center(child: Text('Could not load gallery:\n$_error', textAlign: TextAlign.center))
+          child: _error != null && _entries.isEmpty
+              ? ListView(
+                  padding: const EdgeInsets.all(24),
+                  children: [
+                    const SizedBox(height: 24),
+                    Icon(Icons.cloud_off, size: 64, color: Colors.grey.shade600),
+                    const SizedBox(height: 12),
+                    Text(
+                      _error!,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 20),
+                    FilledButton.icon(
+                      onPressed: _load,
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Try again'),
+                    ),
+                  ],
+                )
               : RefreshIndicator(
                   onRefresh: _load,
                   child: _entries.isEmpty && !_loading
                       ? ListView(
+                          physics: const AlwaysScrollableScrollPhysics(),
                           children: const [
                             Padding(
                               padding: EdgeInsets.all(32),
                               child: Text(
-                                'No snapshots yet.\nEnable save_snapshots on the server and wait for vehicles.',
+                                'No saved pictures yet.',
                                 textAlign: TextAlign.center,
                               ),
                             )
                           ],
                         )
                       : GridView.builder(
-                          padding: const EdgeInsets.all(8),
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: const EdgeInsets.all(10),
                           cacheExtent: 0,
                           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: 3,
-                            crossAxisSpacing: 6,
-                            mainAxisSpacing: 6,
+                            crossAxisCount: 2,
+                            crossAxisSpacing: 10,
+                            mainAxisSpacing: 10,
+                            childAspectRatio: 0.85,
                           ),
                           itemCount: _entries.length,
                           itemBuilder: (context, i) {
                             final e = _entries[i];
+                            final when = friendlyTime(e.item['captured_at']?.toString());
                             return GestureDetector(
                               key: ValueKey(e.item['url'].toString()),
                               onTap: () => _open(e),
-                              child: Stack(
-                                fit: StackFit.expand,
-                                children: [
-                                  LazySnapshotImage(
-                                    url: e.item['url'].toString(),
-                                    loader: _bytesByUrl,
-                                  ),
-                                  if (widget.fixedCameraId == null)
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    LazySnapshotImage(
+                                      url: e.item['url'].toString(),
+                                      loader: _bytesByUrl,
+                                    ),
                                     Positioned(
-                                      left: 4,
-                                      bottom: 4,
+                                      left: 0,
+                                      right: 0,
+                                      bottom: 0,
                                       child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: Colors.black54,
-                                          borderRadius: BorderRadius.circular(4),
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 8, vertical: 6),
+                                        color: Colors.black54,
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              when.isEmpty ? 'Saved picture' : when,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 14,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                            if (widget.fixedCameraId == null)
+                                              Text(
+                                                _cameraName(e.cameraId),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  color: Colors.white70,
+                                                  fontSize: 13,
+                                                ),
+                                              ),
+                                          ],
                                         ),
-                                        child: Text(e.cameraId, style: const TextStyle(fontSize: 10)),
                                       ),
                                     ),
-                                ],
+                                  ],
+                                ),
                               ),
                             );
                           },

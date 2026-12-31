@@ -2,14 +2,17 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../api_client.dart';
+import '../format.dart';
 import '../mjpeg_view.dart';
+import 'lines_screen.dart';
 import 'snapshots_screen.dart';
 
-/// Per-camera view: live preview, live detections (WebSocket), counts,
-/// recent crossing events, start/stop.
+/// Per-camera view: live preview, what is in view now, today's count,
+/// recent crossings, start/stop.
 class CameraDetailScreen extends StatefulWidget {
   final ApiClient client;
   final Map<String, dynamic> camera;
@@ -21,7 +24,6 @@ class CameraDetailScreen extends StatefulWidget {
 
 class _CameraDetailScreenState extends State<CameraDetailScreen> {
   late Map<String, dynamic> _camera;
-  String _period = 'hour';
   late Future<dynamic> _countsFuture;
   late Future<List<dynamic>> _eventsFuture;
   String? _actionError;
@@ -32,13 +34,29 @@ class _CameraDetailScreenState extends State<CameraDetailScreen> {
   void initState() {
     super.initState();
     _camera = widget.camera;
-    _countsFuture = widget.client.counts(_camera['id'].toString(), _period);
-    _eventsFuture = widget.client.events(_camera['id'].toString());
+    _refreshData();
     _loadShowLines();
   }
 
   String get _id => _camera['id'].toString();
   bool get _running => _camera['running'] == true;
+
+  void _refreshData() {
+    _countsFuture = widget.client.counts(_id, 'day', from: manilaTodayStartIso());
+    _eventsFuture = widget.client.events(_id);
+  }
+
+  Future<void> _refresh() async {
+    setState(() {
+      _actionError = null;
+      _refreshData();
+    });
+    try {
+      await Future.wait<dynamic>([_countsFuture, _eventsFuture]);
+    } catch (_) {
+      // The widgets below show their own friendly error state.
+    }
+  }
 
   Future<void> _loadShowLines() async {
     try {
@@ -61,11 +79,31 @@ class _CameraDetailScreenState extends State<CameraDetailScreen> {
       final v = await widget.client.setShowLines(!_showLines);
       if (mounted) setState(() => _showLines = v);
     } catch (e) {
-      if (mounted) setState(() => _actionError = e.toString());
+      if (mounted) setState(() => _actionError = friendlyError(e));
     }
   }
 
   Future<void> _toggleRun() async {
+    if (_running) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Stop this camera?'),
+          content: const Text('Cars will not be counted while the camera is stopped.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Keep running'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Stop camera'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
     setState(() => _actionError = null);
     try {
       if (_running) {
@@ -80,12 +118,83 @@ class _CameraDetailScreenState extends State<CameraDetailScreen> {
       if (!mounted) return;
       setState(() {
         _camera = updated;
-        _countsFuture = widget.client.counts(_id, _period);
-        _eventsFuture = widget.client.events(_id);
+        _refreshData();
       });
     } catch (e) {
-      if (mounted) setState(() => _actionError = e.toString());
+      if (mounted) setState(() => _actionError = friendlyError(e));
     }
+  }
+
+  Future<void> _deleteCamera() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete this camera?'),
+        content: const Text(
+          'This removes the camera and stops counting it. Saved pictures and past counts stay on the server.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+            ),
+            child: const Text('Delete camera'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _actionError = null);
+    try {
+      await widget.client.deleteCamera(_id);
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) setState(() => _actionError = friendlyError(e));
+    }
+  }
+
+  void _openFullscreen() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _FullscreenPreview(
+          client: widget.client,
+          cameraId: _id,
+          cameraName: _camera['name']?.toString() ?? _id,
+        ),
+      ),
+    );
+  }
+
+  void _openSnapshots() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SnapshotsScreen(
+          client: widget.client,
+          cameraId: _id,
+        ),
+      ),
+    );
+  }
+
+  void _openLines() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => LineEditorScreen(
+          client: widget.client,
+          cameraId: _id,
+          cameraName: _camera['name']?.toString() ?? _id,
+        ),
+      ),
+    );
   }
 
   @override
@@ -94,6 +203,11 @@ class _CameraDetailScreenState extends State<CameraDetailScreen> {
       appBar: AppBar(
         title: Text(_camera['name']?.toString() ?? _id),
         actions: [
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: _refresh,
+            icon: const Icon(Icons.refresh),
+          ),
           IconButton(
             tooltip: _showLines ? 'Hide counting line' : 'Show counting line',
             onPressed: _showLinesKnown ? _toggleShowLines : null,
@@ -104,82 +218,113 @@ class _CameraDetailScreenState extends State<CameraDetailScreen> {
       body: ListView(
         padding: const EdgeInsets.all(12),
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: AspectRatio(
-              aspectRatio: 16 / 9,
-              child: Container(
-                color: Colors.black,
-                child: MjpegView(client: widget.client, cameraId: _id),
+          Semantics(
+            button: true,
+            label: 'Live camera. Tap to watch full screen.',
+            child: GestureDetector(
+              onTap: _openFullscreen,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Container(
+                        color: Colors.black,
+                        child: MjpegView(client: widget.client, cameraId: _id),
+                      ),
+                      Positioned(
+                        right: 8,
+                        bottom: 8,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.black54,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.fullscreen, color: Colors.white, size: 20),
+                              SizedBox(width: 4),
+                              Text(
+                                'Tap to enlarge',
+                                style: TextStyle(color: Colors.white, fontSize: 13),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
-          const SizedBox(height: 8),
-          Row(
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Chip(
-                avatar: Icon(_running ? Icons.play_arrow : Icons.stop,
-                    size: 16, color: _running ? Colors.green : Colors.red),
-                label: Text('${_camera['status']} · '
-                    '${((_camera['fps'] as num?) ?? 0).toStringAsFixed(1)} FPS'),
+                avatar: Icon(
+                  _running ? Icons.play_arrow : Icons.stop,
+                  size: 20,
+                  color: _running ? Colors.green.shade700 : Colors.red.shade700,
+                ),
+                label: Text(_running ? 'Running' : 'Stopped'),
               ),
-              const Spacer(),
+              FilledButton.icon(
+                onPressed: _openFullscreen,
+                icon: const Icon(Icons.fullscreen),
+                label: const Text('Full screen'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _openSnapshots,
+                icon: const Icon(Icons.photo_library_outlined),
+                label: const Text('Saved pictures'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _openLines,
+                icon: const Icon(Icons.tune),
+                label: const Text('Edit lines'),
+              ),
               OutlinedButton.icon(
                 onPressed: _toggleRun,
                 icon: Icon(_running ? Icons.stop : Icons.play_arrow),
-                label: Text(_running ? 'Stop' : 'Start'),
+                label: Text(_running ? 'Stop camera' : 'Start camera'),
               ),
-              const SizedBox(width: 8),
               OutlinedButton.icon(
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => SnapshotsScreen(
-                      client: widget.client,
-                      cameraId: _id,
-                    ),
-                  ),
+                onPressed: _deleteCamera,
+                icon: Icon(Icons.delete_outline, color: Colors.red.shade700),
+                label: Text(
+                  'Delete camera',
+                  style: TextStyle(color: Colors.red.shade700),
                 ),
-                icon: const Icon(Icons.photo_library_outlined),
-                label: const Text('Saved'),
               ),
             ],
           ),
           if (_actionError != null)
             Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: Text(_actionError!, style: const TextStyle(color: Colors.red)),
+              child: Text(
+                _actionError!,
+                style: TextStyle(color: Colors.red.shade800, fontSize: 16),
+              ),
             ),
           const SizedBox(height: 16),
-          Text('Live detections', style: Theme.of(context).textTheme.titleMedium),
+          Text('On camera now', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           _LiveDetections(client: widget.client, cameraId: _id),
           const SizedBox(height: 16),
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              Text('Counts', style: Theme.of(context).textTheme.titleMedium),
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'hour', label: Text('Hour')),
-                  ButtonSegment(value: 'day', label: Text('Day')),
-                  ButtonSegment(value: 'month', label: Text('Month')),
-                ],
-                selected: {_period},
-                onSelectionChanged: (s) => setState(() {
-                  _period = s.first;
-                  _countsFuture = widget.client.counts(_id, _period);
-                }),
-              ),
-            ],
-          ),
+          Text("Today's cars", style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           _CountsView(future: _countsFuture),
           const SizedBox(height: 16),
-          Text('Recent crossings', style: Theme.of(context).textTheme.titleMedium),
+          Text('Recent cars', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           _EventsView(future: _eventsFuture),
           const SizedBox(height: 24),
@@ -189,7 +334,63 @@ class _CameraDetailScreenState extends State<CameraDetailScreen> {
   }
 }
 
-/// WebSocket live detections: latest frame's detections as chips.
+class _FullscreenPreview extends StatefulWidget {
+  final ApiClient client;
+  final String cameraId;
+  final String cameraName;
+
+  const _FullscreenPreview({
+    required this.client,
+    required this.cameraId,
+    required this.cameraName,
+  });
+
+  @override
+  State<_FullscreenPreview> createState() => _FullscreenPreviewState();
+}
+
+class _FullscreenPreviewState extends State<_FullscreenPreview> {
+  @override
+  void initState() {
+    super.initState();
+    // shortcut: the screen can sleep while watching; add wakelock_plus if
+    // owners want to leave this view open for hours.
+    SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+  }
+
+  @override
+  void dispose() {
+    SystemChrome.setPreferredOrientations(const []);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: Text(widget.cameraName),
+      ),
+      body: InteractiveViewer(
+        minScale: 1,
+        maxScale: 4,
+        child: Center(
+          child: AspectRatio(
+            aspectRatio: 16 / 9,
+            child: MjpegView(client: widget.client, cameraId: widget.cameraId),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// WebSocket live detections: latest frame's vehicles as plain chips.
 class _LiveDetections extends StatefulWidget {
   final ApiClient client;
   final String cameraId;
@@ -201,9 +402,10 @@ class _LiveDetections extends StatefulWidget {
 
 class _LiveDetectionsState extends State<_LiveDetections> {
   WebSocketChannel? _channel;
+  Timer? _retry;
   List<dynamic> _detections = const [];
   String? _error;
-  int _seq = 0;
+  bool _disposed = false;
 
   @override
   void initState() {
@@ -212,59 +414,68 @@ class _LiveDetectionsState extends State<_LiveDetections> {
   }
 
   void _connect() {
+    _retry?.cancel();
     try {
-      _channel = WebSocketChannel.connect(
+      final channel = WebSocketChannel.connect(
         widget.client.config.wsUri('/api/v1/ws/cameras/${widget.cameraId}'),
       );
-      _channel!.stream.listen(
+      _channel = channel;
+      channel.stream.listen(
         (raw) {
           try {
             final msg = jsonDecode(raw as String) as Map<String, dynamic>;
             if (!mounted) return;
             setState(() {
-              _detections = ((msg['detections'] as List?) ?? const []).cast<dynamic>();
-              _seq = (msg['frame_seq'] as num?)?.toInt() ?? _seq;
+              _detections =
+                  ((msg['detections'] as List?) ?? const []).cast<dynamic>();
               _error = null;
             });
           } catch (_) {
             // Ignore malformed frames.
           }
         },
-        onError: (e) {
-          if (mounted) setState(() => _error = e.toString());
-        },
-        onDone: () {
-          if (mounted) setState(() => _error = 'connection closed');
-        },
+        onError: (_) => _scheduleReconnect('Connection problem. Retrying…'),
+        onDone: () => _scheduleReconnect('Connection closed. Retrying…'),
+        cancelOnError: true,
       );
-    } catch (e) {
-      _error = e.toString();
+    } catch (_) {
+      _scheduleReconnect('Cannot connect. Retrying…');
     }
+  }
+
+  void _scheduleReconnect(String reason) {
+    if (_disposed || !mounted) return;
+    setState(() => _error = reason);
+    _channel?.sink.close();
+    _channel = null;
+    _retry?.cancel();
+    _retry = Timer(const Duration(seconds: 3), () {
+      if (mounted && !_disposed) _connect();
+    });
   }
 
   @override
   void dispose() {
+    _disposed = true;
+    _retry?.cancel();
     _channel?.sink.close();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_error != null && _detections.isEmpty) {
-      return Text('Live feed unavailable: $_error');
-    }
     if (_detections.isEmpty) {
-      return Text('No vehicles in frame (seq $_seq)');
+      if (_error != null) return Text(_error!);
+      return const Text('No cars in front of the camera right now.');
     }
     return Wrap(
       spacing: 8,
       runSpacing: 8,
       children: _detections.map((d) {
         final m = (d as Map).cast<String, dynamic>();
-        final conf = ((m['confidence'] as num?) ?? 0) * 100;
         return Chip(
-          avatar: const Icon(Icons.directions_car, size: 16),
-          label: Text('${m['class']} #${m['track_id']} · ${conf.toStringAsFixed(0)}%'),
+          avatar: const Icon(Icons.directions_car, size: 20),
+          label: Text(friendlyClass(m['class']?.toString())),
         );
       }).toList(),
     );
@@ -283,39 +494,51 @@ class _CountsView extends StatelessWidget {
         if (snap.connectionState == ConnectionState.waiting) {
           return const LinearProgressIndicator();
         }
-        if (snap.hasError) return Text('Counts unavailable: ${snap.error}');
-        final buckets = ((snap.data as Map)['buckets'] as List?) ?? const [];
-        if (buckets.isEmpty) return const Text('No crossings recorded yet.');
-        final totals = <String, int>{};
-        for (final b in buckets) {
-          final counts = ((b as Map)['counts'] as Map).cast<String, dynamic>();
-          counts.forEach((k, v) => totals[k] = (totals[k] ?? 0) + ((v as num?)?.toInt() ?? 0));
+        if (snap.hasError) {
+          return Text('Counts are not available. ${friendlyError(snap.error!)}');
         }
-        final maxTotal = totals.values.fold<int>(0, (a, b) => a > b ? a : b);
-        final totalAll = totals.values.fold<int>(0, (a, b) => a + b);
+        final buckets = ((snap.data as Map)['buckets'] as List?) ?? const [];
+        final dirs = countDirections(buckets);
+        final total = dirs['in']! + dirs['out']!;
+        if (total == 0) return const Text('No cars counted yet today.');
+        final classes = totalsByClass(buckets).entries
+            .where((e) => e.value > 0)
+            .toList()
+          ..sort((a, b) => b.value.compareTo(a.value));
+        final maxVal = classes.first.value;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Total: $totalAll', style: const TextStyle(fontWeight: FontWeight.bold)),
-            const SizedBox(height: 8),
-            ...totals.entries.map(
-              (e) => Padding(
-                padding: const EdgeInsets.symmetric(vertical: 3),
-                child: Row(
-                  children: [
-                    SizedBox(width: 90, child: Text(e.key)),
-                    Expanded(
-                      child: LinearProgressIndicator(
-                        value: maxTotal == 0 ? 0 : e.value / maxTotal,
-                        minHeight: 10,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text('${e.value}'),
-                  ],
-                ),
-              ),
+            Text(
+              'IN ${dirs['in']} · OUT ${dirs['out']}',
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
             ),
+            const SizedBox(height: 8),
+            ...classes.map((e) => Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 5),
+                  child: Row(
+                    children: [
+                      Expanded(flex: 2, child: Text(friendlyClass(e.key))),
+                      Expanded(
+                        flex: 3,
+                        child: LinearProgressIndicator(
+                          value: maxVal == 0 ? 0 : e.value / maxVal,
+                          minHeight: 14,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 44,
+                        child: Text(
+                          '${e.value}',
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(
+                              fontSize: 18, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
+                  ),
+                )),
           ],
         );
       },
@@ -335,19 +558,35 @@ class _EventsView extends StatelessWidget {
         if (snap.connectionState == ConnectionState.waiting) {
           return const LinearProgressIndicator();
         }
-        if (snap.hasError) return Text('Events unavailable: ${snap.error}');
+        if (snap.hasError) {
+          return Text('Recent cars are not available. ${friendlyError(snap.error!)}');
+        }
         final events = snap.data ?? [];
-        if (events.isEmpty) return const Text('None yet.');
+        if (events.isEmpty) return const Text('No cars counted yet.');
         return Column(
           children: events.take(15).map((e) {
             final m = (e as Map).cast<String, dynamic>();
+            final dir = friendlyDirection(m['direction']?.toString());
+            final what = friendlyClass(m['class']?.toString());
+            final verb = dir == 'IN'
+                ? 'went in'
+                : dir == 'OUT'
+                    ? 'went out'
+                    : 'passed';
+            final when = friendlyTime(m['occurred_at']?.toString());
             return ListTile(
-              dense: true,
               contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.route, size: 20),
-              title: Text('${m['class']} · ${m['direction']}'),
-              subtitle: Text('${m['occurred_at']}'),
-              trailing: Text('#${m['tracking_id']}'),
+              leading: Icon(
+                dir == 'IN'
+                    ? Icons.login
+                    : dir == 'OUT'
+                        ? Icons.logout
+                        : Icons.route,
+                size: 30,
+                color: dir == 'IN' ? Colors.green.shade700 : Colors.orange.shade800,
+              ),
+              title: Text('$what $verb'),
+              subtitle: Text(when),
             );
           }).toList(),
         );

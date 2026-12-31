@@ -83,6 +83,8 @@ class ApiException implements Exception {
 }
 
 /// Thin REST client for the backend's /api/v1 routes.
+const _networkTimeout = Duration(seconds: 10);
+
 class ApiClient {
   final ServerConfig config;
   final http.Client _client = http.Client();
@@ -101,29 +103,53 @@ class ApiClient {
   }
 
   Future<dynamic> getJson(String path, [Map<String, String>? query]) async {
-    final res = await _client.get(config.uri(path, query), headers: _headers);
+    final res =
+        await _client.get(config.uri(path, query), headers: _headers).timeout(_networkTimeout);
+    return _expectJson(res);
+  }
+
+  Future<dynamic> deleteJson(String path) async {
+    final res =
+        await _client.delete(config.uri(path), headers: _headers).timeout(_networkTimeout);
     return _expectJson(res);
   }
 
   Future<dynamic> postJson(String path, [Object? body]) async {
-    final res = await _client.post(
-      config.uri(path),
-      headers: {..._headers, 'Content-Type': 'application/json'},
-      body: body == null ? null : jsonEncode(body),
-    );
+    final res = await _client
+        .post(
+          config.uri(path),
+          headers: {..._headers, 'Content-Type': 'application/json'},
+          body: body == null ? null : jsonEncode(body),
+        )
+        .timeout(_networkTimeout);
     return _expectJson(res);
   }
 
-  Future<dynamic> putJson(String path, Object body) async {
-    final res = await _client.put(
-      config.uri(path),
-      headers: {..._headers, 'Content-Type': 'application/json'},
-      body: jsonEncode(body),
-    );
+  Future<dynamic> putJson(String path, Object? body) async {
+    final res = await _client
+        .put(
+          config.uri(path),
+          headers: {..._headers, 'Content-Type': 'application/json'},
+          body: jsonEncode(body),
+        )
+        .timeout(_networkTimeout);
     return _expectJson(res);
   }
 
   Future<dynamic> health() => getJson('/api/v1/health');
+
+  Future<dynamic> addCamera(Map<String, dynamic> camera) =>
+      postJson('/api/v1/cameras', camera);
+
+  Future<dynamic> deleteCamera(String cameraId) =>
+      deleteJson('/api/v1/cameras/$cameraId');
+
+  /// Published MediaMTX streams available for adding a camera.
+  Future<List<Map<String, dynamic>>> rtspDevices() async {
+    final v = await getJson('/api/v1/rtsp/devices');
+    final list = ((v as Map)['devices'] as List?) ?? const [];
+    return list.map((e) => (e as Map).cast<String, dynamic>()).toList();
+  }
 
   Future<List<dynamic>> cameras() async {
     final v = await getJson('/api/v1/cameras');
@@ -133,14 +159,22 @@ class ApiClient {
   Future<dynamic> detections(String cameraId) =>
       getJson('/api/v1/cameras/$cameraId/detections');
 
-  Future<dynamic> counts(String cameraId, String period) =>
-      getJson('/api/v1/cameras/$cameraId/counts', {'period': period});
+  Future<dynamic> counts(String cameraId, String period, {String? from}) =>
+      getJson('/api/v1/cameras/$cameraId/counts', {
+        'period': period,
+        if (from != null) 'from': from,
+      });
 
   Future<List<dynamic>> events(String cameraId, {int limit = 25}) async {
     final v = await getJson('/api/v1/events', {
       'camera_id': cameraId,
       'limit': '$limit',
     });
+    return ((v as Map)['events'] as List).cast<dynamic>();
+  }
+
+  Future<List<dynamic>> recentEvents({int limit = 20}) async {
+    final v = await getJson('/api/v1/events', {'limit': '$limit'});
     return ((v as Map)['events'] as List).cast<dynamic>();
   }
 
@@ -157,9 +191,38 @@ class ApiClient {
   /// item (e.g. /api/v1/cameras/x/snapshots/name.jpg) or a bare filename
   /// path built by the caller.
   Future<Uint8List> snapshotBytes(String path) async {
-    final res = await _client.get(config.uri(path), headers: _headers);
+    final res =
+        await _client.get(config.uri(path), headers: _headers).timeout(_networkTimeout);
     if (res.statusCode != 200) throw ApiException(res.statusCode, res.body);
     return res.bodyBytes;
+  }
+
+  /// Clean (unannotated) current frame, used as the line-editor background.
+  Future<Uint8List> frameBytes(String cameraId) =>
+      snapshotBytes('/api/v1/cameras/$cameraId/frame.jpg');
+
+  Future<List<Map<String, dynamic>>> lines(String cameraId) async {
+    final v = await getJson('/api/v1/cameras/$cameraId/lines');
+    return (v as List).map((e) => (e as Map).cast<String, dynamic>()).toList();
+  }
+
+  Future<List<Map<String, dynamic>>> setLines(
+      String cameraId, List<Map<String, dynamic>> lines) async {
+    final v = await putJson('/api/v1/cameras/$cameraId/lines', lines);
+    return (v as List).map((e) => (e as Map).cast<String, dynamic>()).toList();
+  }
+
+  /// Detection focus area, or null when the whole frame is counted.
+  Future<Map<String, double>?> focus(String cameraId) async {
+    final v = await getJson('/api/v1/cameras/$cameraId/focus');
+    if (v == null) return null;
+    final m = (v as Map).cast<String, dynamic>();
+    double n(String k) => ((m[k] as num?) ?? 0).toDouble();
+    return {'x1': n('x1'), 'y1': n('y1'), 'x2': n('x2'), 'y2': n('y2')};
+  }
+
+  Future<void> setFocus(String cameraId, Map<String, double>? focus) async {
+    await putJson('/api/v1/cameras/$cameraId/focus', focus);
   }
 
   Future<bool> showLines() async {
