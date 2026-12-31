@@ -1,11 +1,12 @@
 # car-counter
 
-Vehicle detection and counting backend: RTSP/file/V4L2 video → YOLOX-Tiny
+Vehicle detection and counting backend: RTSP/file/USB (V4L2, or DirectShow on Windows) video → YOLOX-Tiny
 (ONNX Runtime) → ByteTrack-style tracking → virtual-line counting → SQLite
 storage, exposed over a REST/WebSocket API with an MJPEG browser preview.
 
 Implements `PLAN.md` phases 1–8 in a single Rust crate (modules mirror the
 planned crates). YOLOX is Apache-2.0, so closed-source commercial use is fine.
+The Flutter mobile client lives in `mobile/` (see `MOBILE_PLAN.md`).
 
 ## Quick start (NixOS)
 
@@ -32,6 +33,20 @@ dlopen nixpkgs' newest ONNX Runtime (glibc pairing quirk in this nixpkgs);
 `nix build`/`nix run` is the supported path and sets `ORT_DYLIB_PATH` and
 ffmpeg for you.
 
+On Windows, build with Rust (MSVC toolchain) after installing `ffmpeg` and
+the ONNX Runtime release DLL. Set `ORT_DYLIB_PATH` to `onnxruntime.dll`, then
+`cargo build --release`. RTSP and `file` sources work normally; `usb` uses
+DirectShow, with `url = "video=<device name>"` (for example
+`video=Integrated Camera`). Run `ffmpeg -f dshow -list_devices true -i dummy`
+to list device names.
+
+The `.github/workflows/windows.yml` workflow builds and tests on
+`windows-latest` and uploads a ready-to-run `car-counter-windows-x64`
+artifact containing `car-counter.exe`, `ffmpeg.exe`, `ffprobe.exe`,
+`onnxruntime.dll`, the model, `config/default.toml`, and `run.bat`. Extract
+it, edit `config/default.toml`, and run `run.bat`. You can also trigger it
+manually from the Actions tab (`workflow_dispatch`).
+
 ## Configuration
 
 `config/default.toml` (see file for all keys). Essentials:
@@ -46,6 +61,9 @@ ffmpeg for you.
   detected reliably, so upright matters.
 - `[tracking]` — enable for counting. Low detections (≥0.10) feed
   ByteTrack's second matching stage; tracks expire after `max_lost_ms`.
+- `[detection] show_lines` — draw the magenta counting lines on preview and
+  snapshots. Also toggleable live via `PUT /api/settings` (e.g. from the
+  mobile app); the runtime toggle resets to the config value on restart.
 - `[detection] save_snapshots` — when true, the annotated JPEG is written to
   `snapshot_dir/{camera_id}/{timestamp}_seq{N}_track{ID}.jpg` the first
   frame each vehicle (track) appears. No built-in retention limit: prune
@@ -74,12 +92,17 @@ ffmpeg for you.
 | `GET /` | Browser preview page (all cameras) |
 | `GET /preview/{id}` | MJPEG annotated stream (detection-rate FPS) |
 | `GET /api/health` | Service + per-camera status/FPS/inference ms |
-| `GET/POST /api/cameras`, `GET/PATCH/DELETE /api/cameras/{id}` | Camera CRUD (schemes validated: rtsp(s)://, local file, /dev/videoN) |
+| `GET/POST /api/cameras`, `GET/PATCH/DELETE /api/cameras/{id}` | Camera CRUD (schemes validated: rtsp(s)://, local file, /dev/videoN or DirectShow `video=...`/`audio=...` on Windows) |
 | `POST /api/cameras/{id}/start|stop` | Start/stop that camera's pipeline |
 | `GET /api/cameras/{id}/detections` | Latest detections with track IDs |
 | `GET /api/cameras/{id}/snapshot.jpg` | Latest annotated frame as JPEG |
-| `GET /api/cameras/{id}/counts?period=hour\|day&from&to&direction&line_id` | Aggregated counts (Asia/Manila buckets) |
+| `GET /api/cameras/{id}/snapshots` | Saved per-vehicle snapshots (paginated, newest first) |
+| `GET /api/cameras/{id}/snapshots/{file}` | Download one saved snapshot |
+| `GET /api/v1/...` | All `/api/...` routes also mounted (canonical for mobile clients) |
+| `GET /api/v1/openapi.json` | OpenAPI 3 spec (`docs/openapi.json`) |
+| `GET /api/cameras/{id}/counts?period=hour\|day\|month&from&to&direction&line_id` | Aggregated counts (Asia/Manila buckets) |
 | `GET/PUT /api/cameras/{id}/lines` | Counting lines |
+| `GET/PUT /api/settings` | Runtime display settings (`show_lines`) |
 | `GET /api/events?camera_id&class&direction&from&to&limit&offset` | Crossing events (newest first) |
 | `WS /ws/cameras/{id}` | Live detection JSON per processed frame |
 
@@ -132,5 +155,6 @@ src/overlay.rs   box/label drawing, JPEG encode
 src/storage.rs   SQLite schema and queries
 src/camera.rs    per-camera inference thread + shared state
 src/api.rs       Axum routes, auth, MJPEG, WebSocket
+mobile/          Flutter app (Android/iOS/web)
 config/default.toml   flake.nix   models/ (download above)
 ```
