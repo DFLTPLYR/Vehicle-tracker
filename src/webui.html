@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Car Counter</title>
+<style>
+  :root {
+    --teal: #00695c;
+    --teal-dark: #004d40;
+    --bg: #f4f7f6;
+    --card: #ffffff;
+    --text: #10201d;
+    --muted: #4e605d;
+    --green: #2e7d32;
+    --orange: #e65100;
+    --red: #c62828;
+    --border: #d7e2df;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 18px;
+    line-height: 1.35;
+  }
+  header {
+    background: var(--teal);
+    color: #fff;
+    padding: 14px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .15);
+  }
+  header h1 { margin: 0; font-size: 1.7rem; }
+  header a { color: #fff; font-weight: 700; }
+  main { max-width: 1150px; margin: 0 auto; padding: 16px 14px 28px; }
+  .summary {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+    color: var(--muted);
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+    gap: 18px;
+  }
+  .cam {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    overflow: hidden;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, .08);
+  }
+  .cam-head {
+    padding: 12px 14px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .cam-head h2 { margin: 0; font-size: 1.3rem; }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-weight: 700;
+    font-size: .9rem;
+    background: #eceff1;
+    color: #37474f;
+    white-space: nowrap;
+  }
+  .badge::before {
+    content: "";
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #78909c;
+  }
+  .badge.running { background: #e8f5e9; color: #1b5e20; }
+  .badge.running::before { background: #2e7d32; }
+  .badge.error { background: #ffebee; color: #b71c1c; }
+  .badge.error::before { background: #c62828; }
+  .preview-wrap {
+    position: relative;
+    background: #000;
+    aspect-ratio: 16 / 9;
+    width: 100%;
+    cursor: zoom-in;
+  }
+  .preview-wrap img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .preview-msg {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    text-align: center;
+    color: #fff;
+    background: #111;
+  }
+  .counts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    padding: 12px 14px 4px;
+  }
+  .count {
+    border-radius: 12px;
+    padding: 8px 10px;
+    text-align: center;
+    border: 2px solid;
+  }
+  .count.in { border-color: var(--green); background: #edf7ed; color: #1b5e20; }
+  .count.out { border-color: var(--orange); background: #fff3e0; color: var(--orange); }
+  .count .label { font-size: .9rem; font-weight: 700; letter-spacing: .5px; }
+  .count .num { font-size: 2.3rem; font-weight: 800; line-height: 1.1; }
+  .cam-body { padding: 6px 14px 14px; }
+  .section-title {
+    font-size: .9rem;
+    font-weight: 700;
+    color: var(--muted);
+    margin: 8px 0 4px;
+    text-transform: uppercase;
+    letter-spacing: .5px;
+  }
+  .events { list-style: none; margin: 0; padding: 0; min-height: 2.2rem; }
+  .events li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 0;
+    border-top: 1px solid #eef2f1;
+  }
+  .events li:first-child { border-top: 0; }
+  .events .in { color: var(--green); font-weight: 700; }
+  .events .out { color: var(--orange); font-weight: 700; }
+  .events .when { color: var(--muted); margin-left: auto; font-size: .88rem; white-space: nowrap; }
+  .cam-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  button {
+    font: inherit;
+    font-weight: 700;
+    border-radius: 10px;
+    min-height: 48px;
+    padding: 8px 16px;
+    cursor: pointer;
+    border: 1px solid var(--teal);
+    background: #fff;
+    color: var(--teal-dark);
+  }
+  button.primary { background: var(--teal); color: #fff; }
+  button:hover { background: #e0f2f1; }
+  button.primary:hover { background: var(--teal-dark); }
+  .updated { color: var(--muted); font-size: .88rem; }
+  .error-note { color: var(--red); font-weight: 600; font-size: .92rem; margin-top: 6px; }
+  .empty { text-align: center; padding: 48px 20px; color: var(--muted); }
+  footer { text-align: center; color: var(--muted); font-size: .9rem; padding: 0 14px 30px; }
+  footer a { color: var(--teal-dark); font-weight: 600; margin: 0 8px; }
+  #fullscreen {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    background: #000;
+    display: none;
+    flex-direction: column;
+  }
+  #fullscreen.open { display: flex; }
+  #fullscreen .bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    color: #fff;
+    background: #000;
+  }
+  #fullscreen .bar h2 {
+    margin: 0;
+    font-size: 1.2rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #fullscreen button { background: #222; color: #fff; border-color: #fff; }
+  #fullscreen .view {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #fullscreen img { width: 100%; height: 100%; object-fit: contain; }
+  @media (max-width: 480px) {
+    body { font-size: 17px; }
+    header h1 { font-size: 1.45rem; }
+    .cam-head h2 { font-size: 1.15rem; }
+    .count .num { font-size: 2rem; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Car Counter</h1>
+  <a href="/api/v1/health" id="health-link">Server status</a>
+</header>
+<main>
+  <div class="summary">
+    <span id="summary-text">Loading cameras…</span>
+    <span class="updated" id="updated-text"></span>
+  </div>
+  <div id="cameras" class="grid"></div>
+</main>
+<footer><span id="api-links"></span></footer>
+<div id="fullscreen" role="dialog" aria-modal="true" aria-label="Full screen camera view">
+  <div class="bar">
+    <h2 id="fs-title"></h2>
+    <button id="fs-close" type="button">Close</button>
+  </div>
+  <div class="view"><img id="fs-img" alt="Live camera"></div>
+</div>
+<script>
+const CAMERAS = __CAMERAS_JSON__;
+const TOKEN = __TOKEN_JSON__;
+const API = '/api/v1';
+const HEADERS = TOKEN ? { Authorization: 'Bearer ' + TOKEN } : {};
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function queryUrl(path, params) {
+  const url = new URL(path, window.location.origin);
+  if (params) {
+    Object.entries(params).forEach(([key, value]) => url.searchParams.set(key, value));
+  }
+  return url.toString();
+}
+
+function previewUrl(id) {
+  return '/preview/' + encodeURIComponent(id) +
+    (TOKEN ? '?token=' + encodeURIComponent(TOKEN) : '');
+}
+
+function cacheBustedPreview(id) {
+  const base = previewUrl(id);
+  return base + (base.includes('?') ? '&' : '?') + 't=' + Date.now();
+}
+
+function manilaTodayStart() {
+  const d = new Date(Date.now() + 8 * 3600 * 1000);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}T00:00:00+08:00`;
+}
+
+function friendlyClass(raw) {
+  const s = String(raw || '').toLowerCase();
+  if (s === 'car') return 'Car';
+  if (s === 'motorcycle') return 'Motorcycle';
+  if (s === 'bus') return 'Bus';
+  if (s === 'truck') return 'Truck';
+  if (!s) return 'Vehicle';
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function friendlyTime(iso) {
+  const t = new Date(iso);
+  if (isNaN(t.getTime())) return '';
+  const diffSeconds = (Date.now() - t.getTime()) / 1000;
+  if (diffSeconds >= 0 && diffSeconds < 60) return 'Just now';
+  if (diffSeconds >= 0 && diffSeconds < 3600) {
+    return Math.floor(diffSeconds / 60) + ' min ago';
+  }
+  const now = new Date();
+  const day = new Date(t.getFullYear(), t.getMonth(), t.getDate());
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diffDays = Math.round((today - day) / 86400000);
+  const clock = t.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (diffDays === 0) return 'Today ' + clock;
+  if (diffDays === 1) return 'Yesterday ' + clock;
+  const date = t.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return date + ', ' + clock;
+}
+
+function statusClass(cam) {
+  if (cam.running) return 'badge running';
+  if (String(cam.status || '').toLowerCase().startsWith('error')) return 'badge error';
+  return 'badge';
+}
+
+function openFullscreen(cam) {
+  document.getElementById('fs-title').textContent = cam.name || cam.id;
+  document.getElementById('fs-img').src = cacheBustedPreview(cam.id);
+  document.getElementById('fullscreen').classList.add('open');
+  document.body.style.overflow = 'hidden';
+}
+
+function closeFullscreen() {
+  document.getElementById('fullscreen').classList.remove('open');
+  document.getElementById('fs-img').src = '';
+  document.body.style.overflow = '';
+}
+
+document.getElementById('fs-close').addEventListener('click', closeFullscreen);
+document.getElementById('fullscreen').addEventListener('click', (ev) => {
+  if (ev.target.id === 'fullscreen') closeFullscreen();
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') closeFullscreen();
+});
+
+function buildCard(cam) {
+  const card = el('article', 'cam');
+
+  const head = el('div', 'cam-head');
+  head.append(el('h2', '', cam.name || cam.id));
+  head.append(el('span', statusClass(cam), cam.status || (cam.running ? 'Running' : 'Stopped')));
+
+  const previewWrap = el('div', 'preview-wrap');
+  const img = el('img');
+  img.alt = 'Live camera ' + (cam.name || cam.id);
+  const msg = el('div', 'preview-msg', 'Connecting to camera…');
+  let retry;
+  img.addEventListener('load', () => {
+    img.style.display = 'block';
+    msg.style.display = 'none';
+  });
+  img.addEventListener('error', () => {
+    img.style.display = 'none';
+    msg.textContent = 'No picture yet. Retrying…';
+    msg.style.display = 'flex';
+    clearTimeout(retry);
+    retry = setTimeout(() => { img.src = cacheBustedPreview(cam.id); }, 4000);
+  });
+  img.style.display = 'none';
+  img.src = cacheBustedPreview(cam.id);
+  previewWrap.append(img, msg);
+  previewWrap.addEventListener('click', () => openFullscreen(cam));
+
+  const counts = el('div', 'counts');
+  const inBox = el('div', 'count in');
+  const outBox = el('div', 'count out');
+  const inNum = el('div', 'num', '–');
+  const outNum = el('div', 'num', '–');
+  inBox.append(el('div', 'label', 'CARS IN'), inNum);
+  outBox.append(el('div', 'label', 'CARS OUT'), outNum);
+  counts.append(inBox, outBox);
+
+  const body = el('div', 'cam-body');
+  body.append(el('div', 'section-title', 'Recent cars'));
+  const events = el('ul', 'events');
+  events.append(el('li', '', 'Loading…'));
+  const updated = el('div', 'updated', '');
+  const error = el('div', 'error-note', '');
+  error.style.display = 'none';
+  body.append(events, updated, error);
+
+  const actions = el('div', 'cam-actions');
+  const fullBtn = el('button', 'primary', 'Full screen');
+  fullBtn.type = 'button';
+  fullBtn.addEventListener('click', () => openFullscreen(cam));
+  actions.append(fullBtn);
+  body.append(actions);
+
+  card.append(head, previewWrap, counts, body);
+  return {
+    cam,
+    card,
+    inNum,
+    outNum,
+    events,
+    updated,
+    error,
+    busy: false,
+  };
+}
+
+async function refreshCamera(entry) {
+  if (entry.busy) return;
+  entry.busy = true;
+  try {
+    const countsUrl = queryUrl(
+      `${API}/cameras/${encodeURIComponent(entry.cam.id)}/counts`,
+      { period: 'day', from: manilaTodayStart() }
+    );
+    const res = await fetch(countsUrl, { headers: HEADERS });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    let carsIn = 0;
+    let carsOut = 0;
+    for (const bucket of (data.buckets || [])) {
+      const values = Object.values(bucket.counts || {});
+      const total = values.reduce((sum, v) => sum + (Number(v) || 0), 0);
+      if (String(bucket.direction || '').toLowerCase() === 'reverse') {
+        carsOut += total;
+      } else {
+        carsIn += total;
+      }
+    }
+    entry.inNum.textContent = String(carsIn);
+    entry.outNum.textContent = String(carsOut);
+    entry.updated.textContent = 'Updated ' +
+      new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    entry.error.style.display = 'none';
+    document.getElementById('updated-text').textContent = entry.updated.textContent;
+  } catch (err) {
+    entry.error.textContent = 'Cannot reach the server. Numbers may be old.';
+    entry.error.style.display = 'block';
+  }
+
+  try {
+    const eventsUrl = queryUrl(`${API}/events`, { camera_id: entry.cam.id, limit: '5' });
+    const res = await fetch(eventsUrl, { headers: HEADERS });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    const list = data.events || [];
+    entry.events.innerHTML = '';
+    if (list.length === 0) {
+      entry.events.append(el('li', '', 'No cars counted yet.'));
+    } else {
+      for (const event of list) {
+        const dir = String(event.direction || '').toLowerCase();
+        const out = dir === 'reverse';
+        const li = el('li');
+        li.append(el('span', out ? 'out' : 'in', out ? 'OUT' : 'IN'));
+        li.append(el('span', '', `${friendlyClass(event.class)} ${out ? 'went out' : 'went in'}`));
+        li.append(el('span', 'when', friendlyTime(event.occurred_at)));
+        entry.events.append(li);
+      }
+    }
+  } catch (err) {
+    // The counts request already shows the connection error.
+  } finally {
+    entry.busy = false;
+  }
+}
+
+(function start() {
+  const grid = document.getElementById('cameras');
+  const links = document.getElementById('api-links');
+  const healthLink = document.getElementById('health-link');
+  if (TOKEN) {
+    healthLink.href = '/api/v1/health?token=' + encodeURIComponent(TOKEN);
+  }
+  const apiDocs = el('a', '', 'API docs');
+  apiDocs.href = '/api/v1/openapi.json' +
+    (TOKEN ? '?token=' + encodeURIComponent(TOKEN) : '');
+  links.append(apiDocs);
+
+  if (!CAMERAS.length) {
+    document.getElementById('summary-text').textContent = 'No cameras yet';
+    const empty = el('div', 'empty', 'No cameras set up yet. Ask the installer to add a camera.');
+    grid.append(empty);
+    return;
+  }
+
+  document.getElementById('summary-text').textContent =
+    'Today · ' + CAMERAS.length + (CAMERAS.length === 1 ? ' camera' : ' cameras');
+
+  const entries = CAMERAS.map((cam) => {
+    const entry = buildCard(cam);
+    grid.append(entry.card);
+    return entry;
+  });
+
+  const refreshAll = () => entries.forEach((entry) => refreshCamera(entry));
+  refreshAll();
+  setInterval(refreshAll, 5000);
+})();
+</script>
+</body>
+</html>

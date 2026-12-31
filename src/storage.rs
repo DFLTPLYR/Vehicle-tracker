@@ -7,7 +7,8 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use rusqlite::{Connection, params};
 
-use crate::types::{CountingLine, CrossingEvent};
+use crate::config::CameraConfig;
+use crate::types::{CountingLine, CrossingEvent, FocusRegion};
 
 pub struct Storage {
     conn: Mutex<Connection>,
@@ -48,7 +49,8 @@ CREATE TABLE IF NOT EXISTS cameras (
     source_url TEXT NOT NULL,
     source_type TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'stopped',
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    api_managed INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS counting_lines (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -56,6 +58,10 @@ CREATE TABLE IF NOT EXISTS counting_lines (
     name TEXT NOT NULL,
     x1 REAL NOT NULL, y1 REAL NOT NULL, x2 REAL NOT NULL, y2 REAL NOT NULL,
     UNIQUE(camera_id, name)
+);
+CREATE TABLE IF NOT EXISTS camera_focus (
+    camera_id TEXT PRIMARY KEY REFERENCES cameras(id) ON DELETE CASCADE,
+    x1 REAL NOT NULL, y1 REAL NOT NULL, x2 REAL NOT NULL, y2 REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS crossing_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -95,6 +101,20 @@ impl Storage {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA).context("creating schema")?;
+        let has_api_managed: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('cameras') WHERE name='api_managed'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)
+            .unwrap_or(false);
+        if !has_api_managed {
+            conn.execute(
+                "ALTER TABLE cameras ADD COLUMN api_managed INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         // Backfill monthly buckets for databases created before "month" existed.
         conn.execute_batch(
             "INSERT INTO vehicle_counts
@@ -137,11 +157,77 @@ impl Storage {
         Ok(())
     }
 
+    /// Mark a camera as added through the API/mobile app so it is restored on
+    /// startup without having to edit config/default.toml.
+    pub fn mark_api_camera(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE cameras SET api_managed=1 WHERE id=?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_api_cameras(&self) -> Result<Vec<CameraConfig>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, source_type, source_url FROM cameras
+             WHERE api_managed=1 ORDER BY created_at, id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(CameraConfig {
+                id: r.get(0)?,
+                name: Some(r.get(1)?),
+                source_type: r.get(2)?,
+                url: r.get(3)?,
+                enabled: true,
+                lines: Vec::new(),
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     pub fn delete_camera(&self, id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM counting_lines WHERE camera_id=?1", params![id])?;
+        conn.execute("DELETE FROM camera_focus WHERE camera_id=?1", params![id])?;
         conn.execute("DELETE FROM cameras WHERE id=?1", params![id])?;
         Ok(())
+    }
+
+    pub fn save_focus(&self, camera_id: &str, focus: Option<&FocusRegion>) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM camera_focus WHERE camera_id=?1",
+            params![camera_id],
+        )?;
+        if let Some(f) = focus {
+            conn.execute(
+                "INSERT INTO camera_focus (camera_id, x1, y1, x2, y2) VALUES (?1,?2,?3,?4,?5)",
+                params![camera_id, f.x1, f.y1, f.x2, f.y2],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn load_focus(&self, camera_id: &str) -> Result<Option<FocusRegion>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT x1, y1, x2, y2 FROM camera_focus WHERE camera_id=?1",
+        )?;
+        let mut rows = stmt.query_map(params![camera_id], |r| {
+            Ok(FocusRegion {
+                x1: r.get(0)?,
+                y1: r.get(1)?,
+                x2: r.get(2)?,
+                y2: r.get(3)?,
+            })
+        })?;
+        Ok(rows.next().transpose()?)
     }
 
     /// Replace a camera's lines, returning them with database ids assigned.
@@ -361,7 +447,113 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::VehicleClass;
+    use crate::types::{FocusRegion, VehicleClass};
+
+    #[test]
+    fn focus_region_roundtrips() {
+        let storage = Storage::open(":memory:").unwrap();
+        storage
+            .upsert_camera("camera-01", "Cam", "rtsp://127.0.0.1/x", "rtsp", "running")
+            .unwrap();
+        assert_eq!(storage.load_focus("camera-01").unwrap(), None);
+        let f = FocusRegion { x1: 0.1, y1: 0.2, x2: 0.9, y2: 0.8 };
+        storage.save_focus("camera-01", Some(&f)).unwrap();
+        assert_eq!(storage.load_focus("camera-01").unwrap(), Some(f));
+        storage.save_focus("camera-01", None).unwrap();
+        assert_eq!(storage.load_focus("camera-01").unwrap(), None);
+    }
+
+    #[test]
+    fn delete_camera_removes_focus_and_lines() {
+        let storage = Storage::open(":memory:").unwrap();
+        storage
+            .upsert_camera("camera-01", "Cam", "rtsp://127.0.0.1/x", "rtsp", "running")
+            .unwrap();
+        storage
+            .save_lines(
+                "camera-01",
+                &[CountingLine {
+                    id: None,
+                    camera_id: String::new(),
+                    name: "main".into(),
+                    x1: 0.0,
+                    y1: 0.5,
+                    x2: 1.0,
+                    y2: 0.5,
+                }],
+            )
+            .unwrap();
+        storage
+            .save_focus(
+                "camera-01",
+                Some(&FocusRegion { x1: 0.1, y1: 0.2, x2: 0.9, y2: 0.8 }),
+            )
+            .unwrap();
+        storage.delete_camera("camera-01").unwrap();
+        assert_eq!(storage.load_focus("camera-01").unwrap(), None);
+        assert!(storage.load_lines("camera-01").unwrap().is_empty());
+    }
+
+    #[test]
+    fn migrates_legacy_cameras_without_api_managed_column() {
+        let path = std::env::temp_dir().join(format!(
+            "car-counter-legacy-{}.db",
+            std::process::id()
+        ));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE cameras (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    source_url TEXT NOT NULL,
+                    source_type TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'stopped',
+                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+                INSERT INTO cameras (id, name, source_url, source_type) VALUES
+                    ('old-config-cam', 'Old', 'rtsp://127.0.0.1/x', 'rtsp');",
+            )
+            .unwrap();
+        }
+        let storage = Storage::open(path.to_str().unwrap()).unwrap();
+        assert!(storage.list_api_cameras().unwrap().is_empty());
+        storage
+            .upsert_camera("phone-cam", "Phone", "rtsp://127.0.0.1/y", "rtsp", "stopped")
+            .unwrap();
+        storage.mark_api_camera("phone-cam").unwrap();
+        let cams = storage.list_api_cameras().unwrap();
+        assert_eq!(cams.len(), 1);
+        assert_eq!(cams[0].id, "phone-cam");
+        drop(storage);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn api_managed_cameras_persist_but_config_cameras_do_not() {
+        let storage = Storage::open(":memory:").unwrap();
+        storage
+            .upsert_camera("config-cam", "Config", "rtsp://127.0.0.1/a", "rtsp", "stopped")
+            .unwrap();
+        storage
+            .upsert_camera("phone-cam", "Phone", "rtsp://127.0.0.1/b", "rtsp", "stopped")
+            .unwrap();
+        storage.mark_api_camera("phone-cam").unwrap();
+        let cams = storage.list_api_cameras().unwrap();
+        assert_eq!(cams.len(), 1);
+        assert_eq!(cams[0].id, "phone-cam");
+        assert_eq!(cams[0].display_name(), "Phone");
+        assert_eq!(cams[0].source_type, "rtsp");
+        assert_eq!(cams[0].url, "rtsp://127.0.0.1/b");
+        assert!(cams[0].enabled);
+        storage.delete_camera("phone-cam").unwrap();
+        assert!(storage.list_api_cameras().unwrap().is_empty());
+    }
 
     #[test]
     fn bucket_math_manila() {

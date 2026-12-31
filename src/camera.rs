@@ -16,7 +16,9 @@ use crate::detect::Detector;
 use crate::overlay;
 use crate::storage::Storage;
 use crate::tracking::Tracker;
-use crate::types::{CountingLine, CrossingEvent, DetectionResult, Frame, TrackedDetection};
+use crate::types::{
+    CountingLine, CrossingEvent, DetectionResult, FocusRegion, Frame, TrackedDetection,
+};
 use crate::video::{self, LatestFrameSlot};
 
 #[derive(Debug, Clone, Default)]
@@ -59,11 +61,13 @@ pub struct CameraShared {
     config: std::sync::Mutex<CameraConfig>,
     pub status_text: Arc<std::sync::Mutex<String>>,
     pub lines: std::sync::RwLock<Vec<CountingLine>>,
+    pub focus: std::sync::RwLock<Option<FocusRegion>>,
     slot: Arc<LatestFrameSlot>,
     generation: Arc<AtomicU64>,
     seq: Arc<AtomicU64>,
     latest_result: std::sync::Mutex<Option<Arc<DetectionResult>>>,
     latest_jpeg: std::sync::Mutex<Option<(u64, Arc<Vec<u8>>)>>,
+    latest_raw: std::sync::Mutex<Option<(u32, u32, Arc<Vec<u8>>)>>,
     pub result_notify: Notify,
     stats: std::sync::Mutex<Stats>,
     runtime: std::sync::Mutex<Option<Runtime>>,
@@ -71,18 +75,24 @@ pub struct CameraShared {
 }
 
 impl CameraShared {
-    pub fn new(config: CameraConfig, lines: Vec<CountingLine>) -> Self {
+    pub fn new(
+        config: CameraConfig,
+        lines: Vec<CountingLine>,
+        focus: Option<FocusRegion>,
+    ) -> Self {
         let (result_tx, _) = broadcast::channel(32);
         Self {
             id: config.id.clone(),
             config: std::sync::Mutex::new(config),
             status_text: Arc::new(std::sync::Mutex::new("stopped".into())),
             lines: std::sync::RwLock::new(lines),
+            focus: std::sync::RwLock::new(focus),
             slot: Arc::new(LatestFrameSlot::new()),
             generation: Arc::new(AtomicU64::new(0)),
             seq: Arc::new(AtomicU64::new(0)),
             latest_result: std::sync::Mutex::new(None),
             latest_jpeg: std::sync::Mutex::new(None),
+            latest_raw: std::sync::Mutex::new(None),
             result_notify: Notify::new(),
             stats: std::sync::Mutex::new(Stats::default()),
             runtime: std::sync::Mutex::new(None),
@@ -107,6 +117,10 @@ impl CameraShared {
     }
     pub fn latest_jpeg(&self) -> Option<(u64, Arc<Vec<u8>>)> {
         self.latest_jpeg.lock().unwrap().clone()
+    }
+    /// Latest unannotated BGR frame (for the counting-line editor).
+    pub fn latest_raw(&self) -> Option<(u32, u32, Arc<Vec<u8>>)> {
+        self.latest_raw.lock().unwrap().clone()
     }
     pub fn stats(&self) -> Stats {
         self.stats.lock().unwrap().clone()
@@ -308,6 +322,18 @@ fn inference_loop(
                 Vec::new()
             }
         };
+        // Ignore vehicles whose bottom-center point is outside the focus area.
+        let focus = shared.focus.read().unwrap().clone();
+        let dets: Vec<_> = match &focus {
+            None => dets,
+            Some(f) => {
+                let fw = frame.width.max(1) as f32;
+                let fh = frame.height.max(1) as f32;
+                dets.into_iter()
+                    .filter(|d| f.contains(d.bbox.cx() / fw, d.bbox.y2() / fh))
+                    .collect()
+            }
+        };
         let inference_ms = t0.elapsed().as_secs_f32() * 1000.0;
         inf_ema = if inf_ema == 0.0 {
             inference_ms
@@ -385,6 +411,9 @@ fn inference_loop(
             fps_ema.round() as i32,
             inf_ema.round() as i32
         );
+        // Keep a clean copy of the frame for the mobile line editor.
+        let raw = Arc::new(frame.data.clone());
+        *shared.latest_raw.lock().unwrap() = Some((frame.width, frame.height, raw));
         let mut buffer = frame.data.clone();
         overlay::draw_overlay(
             &mut buffer,

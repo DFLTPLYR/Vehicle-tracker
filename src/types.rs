@@ -151,6 +151,45 @@ impl CountingLine {
     }
 }
 
+/// Normalized rectangle (0..1) where detections are counted. Cars whose
+/// bottom-center point falls outside are ignored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FocusRegion {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+}
+
+impl FocusRegion {
+    /// Orders the corners so x1 <= x2 and y1 <= y2.
+    pub fn normalized(mut self) -> Self {
+        if self.x1 > self.x2 {
+            std::mem::swap(&mut self.x1, &mut self.x2);
+        }
+        if self.y1 > self.y2 {
+            std::mem::swap(&mut self.y1, &mut self.y2);
+        }
+        self
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        for v in [self.x1, self.y1, self.x2, self.y2] {
+            if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+                return Err("focus coordinates must be within 0.0..=1.0".into());
+            }
+        }
+        if self.x2 - self.x1 < 0.01 || self.y2 - self.y1 < 0.01 {
+            return Err("focus area must not be empty".into());
+        }
+        Ok(())
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x1 && x <= self.x2 && y >= self.y1 && y <= self.y2
+    }
+}
+
 /// One decoded BGR frame travelling through the pipeline.
 pub struct Frame {
     pub seq: u64,
@@ -221,6 +260,23 @@ mod tests {
             "rtsp://127.0.0.1:8554/x"
         );
         assert_eq!(redact_url("/tmp/clip.mp4"), "/tmp/clip.mp4");
+    }
+
+    #[test]
+    fn focus_region_normalizes_validates_and_contains() {
+        let f = FocusRegion {
+            x1: 0.8,
+            y1: 0.6,
+            x2: 0.2,
+            y2: 0.1,
+        }
+        .normalized();
+        assert_eq!((f.x1, f.y1, f.x2, f.y2), (0.2, 0.1, 0.8, 0.6));
+        assert!(f.validate().is_ok());
+        assert!(f.contains(0.5, 0.3));
+        assert!(!f.contains(0.9, 0.3));
+        assert!(FocusRegion { x1: 0.5, y1: 0.5, x2: 0.5, y2: 0.9 }.validate().is_err());
+        assert!(FocusRegion { x1: -0.1, y1: 0.0, x2: 0.5, y2: 0.5 }.validate().is_err());
     }
 
     #[test]

@@ -77,8 +77,14 @@ async fn main() -> Result<()> {
         show_lines: Arc::new(AtomicBool::new(cfg.detection.show_lines)),
     };
 
+    let mut all_cameras = cfg.cameras.clone();
+    for api_cam in storage.list_api_cameras().unwrap_or_default() {
+        if !all_cameras.iter().any(|c| c.id == api_cam.id) {
+            all_cameras.push(api_cam);
+        }
+    }
     let mut cameras: HashMap<String, Arc<CameraShared>> = HashMap::new();
-    for cam_cfg in &cfg.cameras {
+    for cam_cfg in &all_cameras {
         let _ = storage.upsert_camera(
             &cam_cfg.id,
             cam_cfg.display_name(),
@@ -87,9 +93,10 @@ async fn main() -> Result<()> {
             "stopped",
         );
         let lines = seed_lines(&storage, cam_cfg);
+        let focus = storage.load_focus(&cam_cfg.id).unwrap_or(None);
         cameras.insert(
             cam_cfg.id.clone(),
-            Arc::new(CameraShared::new(cam_cfg.clone(), lines)),
+            Arc::new(CameraShared::new(cam_cfg.clone(), lines, focus)),
         );
     }
 
@@ -102,6 +109,8 @@ async fn main() -> Result<()> {
             video_cfg: cfg.video.clone(),
         })),
         api_token: Arc::new(RwLock::new(cfg.server.api_token.clone())),
+        mediamtx_api: Arc::new(RwLock::new(cfg.mediamtx.api_url.clone())),
+        mediamtx_rtsp: Arc::new(RwLock::new(cfg.mediamtx.rtsp_url.clone())),
     };
 
     // Start enabled cameras after the state exists (isolated per camera).
@@ -240,6 +249,8 @@ async fn reload_watcher(state: AppState, path: std::path::PathBuf, initial: AppC
 
 async fn apply_config(state: &AppState, old: &AppConfig, new: AppConfig) {
     *state.api_token.write().await = new.server.api_token.clone();
+    *state.mediamtx_api.write().await = new.mediamtx.api_url.clone();
+    *state.mediamtx_rtsp.write().await = new.mediamtx.rtsp_url.clone();
 
     if old.detection.show_lines != new.detection.show_lines {
         state
@@ -283,6 +294,7 @@ async fn apply_config(state: &AppState, old: &AppConfig, new: AppConfig) {
             let shared = Arc::new(CameraShared::new(
                 new_cam.clone(),
                 seed_lines(storage, new_cam),
+                storage.load_focus(&new_cam.id).unwrap_or(None),
             ));
             state
                 .cameras

@@ -26,7 +26,8 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::camera::{CameraShared, PipelineGlobals, RuntimeCfg, start_camera, stop_camera};
 use crate::config::{CameraConfig, validate_source};
-use crate::types::{CountingLine, redact_url};
+use crate::overlay;
+use crate::types::{CountingLine, FocusRegion, redact_url};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -37,6 +38,9 @@ pub struct AppState {
     pub runtime: Arc<RwLock<RuntimeCfg>>,
     /// Hot-reloadable API token.
     pub api_token: Arc<RwLock<String>>,
+    /// Hot-reloadable MediaMTX discovery endpoints.
+    pub mediamtx_api: Arc<RwLock<String>>,
+    pub mediamtx_rtsp: Arc<RwLock<String>>,
 }
 
 impl AppState {
@@ -79,6 +83,7 @@ pub fn camera_info(cam: &CameraShared) -> serde_json::Value {
         "last_frame_at": stats.last_frame_at,
         "frames_processed": stats.frames_processed,
         "lines": cam.lines.read().unwrap().clone(),
+        "focus": cam.focus.read().unwrap().clone(),
     })
 }
 
@@ -184,13 +189,22 @@ async fn create_camera(
             ));
         }
     }
-    let _ = state.globals.storage.upsert_camera(
-        &cfg.id,
-        cfg.display_name(),
-        &cfg.url,
-        &cfg.source_type,
-        "stopped",
-    );
+    state
+        .globals
+        .storage
+        .upsert_camera(
+            &cfg.id,
+            cfg.display_name(),
+            &cfg.url,
+            &cfg.source_type,
+            "stopped",
+        )
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state
+        .globals
+        .storage
+        .mark_api_camera(&cfg.id)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let saved_lines = if cfg.lines.is_empty() {
         Vec::new()
     } else {
@@ -200,7 +214,7 @@ async fn create_camera(
             .save_lines(&cfg.id, &cfg.lines)
             .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     };
-    let shared = Arc::new(CameraShared::new(cfg.clone(), saved_lines));
+    let shared = Arc::new(CameraShared::new(cfg.clone(), saved_lines, None));
     state
         .cameras
         .write()
@@ -353,6 +367,29 @@ async fn snapshot(State(state): State<AppState>, Path(id): Path<String>) -> Resp
     }
 }
 
+/// Latest frame without boxes/lines burned in, for the counting-line editor.
+async fn clean_snapshot(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let Some(shared) = get_camera(&state, &id).await else {
+        return not_found("camera").into_response();
+    };
+    let Some((width, height, data)) = shared.latest_raw() else {
+        return not_found("snapshot (no frame processed yet)").into_response();
+    };
+    match overlay::encode_jpeg(&data, width, height) {
+        Ok(jpeg) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "image/jpeg")],
+            Body::from(jpeg),
+        )
+            .into_response(),
+        Err(e) => err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("JPEG encode failed: {e}"),
+        )
+        .into_response(),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CountsQuery {
     #[serde(default)]
@@ -482,6 +519,104 @@ async fn put_lines(
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     *shared.lines.write().unwrap() = saved.clone();
     Ok(Json(saved))
+}
+
+async fn get_focus(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Option<FocusRegion>>> {
+    let Some(shared) = get_camera(&state, &id).await else {
+        return Err(not_found("camera"));
+    };
+    Ok(Json(shared.focus.read().unwrap().clone()))
+}
+
+async fn put_focus(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Option<FocusRegion>>,
+) -> ApiResult<Json<Option<FocusRegion>>> {
+    let Some(shared) = get_camera(&state, &id).await else {
+        return Err(not_found("camera"));
+    };
+    let focus = body.map(FocusRegion::normalized);
+    if let Some(f) = &focus {
+        f.validate().map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    }
+    state
+        .globals
+        .storage
+        .save_focus(&id, focus.as_ref())
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    *shared.focus.write().unwrap() = focus.clone();
+    Ok(Json(focus))
+}
+
+#[derive(Debug, Deserialize)]
+struct MediaMtxPath {
+    name: String,
+    #[serde(default)]
+    ready: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct MediaMtxPaths {
+    #[serde(default)]
+    items: Vec<MediaMtxPath>,
+}
+
+fn mediamtx_stream_url(base: &str, path: &str) -> String {
+    format!(
+        "{}/{}",
+        base.trim().trim_end_matches('/'),
+        path.trim().trim_start_matches('/')
+    )
+}
+
+/// Published MediaMTX streams that the user can pick when adding a camera.
+async fn rtsp_devices(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
+    let api = state.mediamtx_api.read().await.trim().to_string();
+    let rtsp = state.mediamtx_rtsp.read().await.trim().to_string();
+    if api.is_empty() {
+        return Ok(Json(serde_json::json!({ "devices": [] })));
+    }
+    let url = format!("{}/v3/paths/list", api.trim_end_matches('/'));
+    let resp = reqwest::Client::new()
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(3))
+        .send()
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::BAD_GATEWAY,
+                format!("MediaMTX API unreachable at {url}: {e}"),
+            )
+        })?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(err(
+            StatusCode::BAD_GATEWAY,
+            format!("MediaMTX API returned HTTP {status}"),
+        ));
+    }
+    let parsed: MediaMtxPaths = resp.json().await.map_err(|e| {
+        err(
+            StatusCode::BAD_GATEWAY,
+            format!("MediaMTX API returned invalid JSON: {e}"),
+        )
+    })?;
+    let devices: Vec<_> = parsed
+        .items
+        .into_iter()
+        .filter(|p| p.ready && !p.name.trim().is_empty())
+        .map(|p| {
+            serde_json::json!({
+                "name": p.name,
+                "url": mediamtx_stream_url(&rtsp, &p.name),
+            })
+        })
+        .collect();
+    Ok(Json(serde_json::json!({ "devices": devices })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -759,51 +894,43 @@ async fn openapi() -> ([(axum::http::HeaderName, &'static str); 1], &'static str
     )
 }
 
-fn url_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
+fn render_index(cameras: &[serde_json::Value], token: &str) -> String {
+    let cams_json = serde_json::to_string(cameras)
+        .unwrap_or_else(|_| "[]".into())
+        .replace("</", "<\\/");
+    let token_json = serde_json::to_string(token)
+        .unwrap_or_else(|_| "\"\"".into())
+        .replace("</", "<\\/");
+    include_str!("webui.html")
+        .replacen("__CAMERAS_JSON__", &cams_json, 1)
+        .replacen("__TOKEN_JSON__", &token_json, 1)
 }
 
 async fn index(State(state): State<AppState>) -> Response {
     let cams = state.cameras.read().await;
-    // Browsers can't send Authorization headers on <img>/link loads, so
-    // pass the token as a query param when one is configured (mobile view).
     let token = state.api_token.read().await.clone();
-    let auth_suffix = if token.is_empty() {
-        String::new()
-    } else {
-        format!("?token={}", url_encode(&token))
-    };
-    let mut items = String::new();
-    let mut previews = String::new();
     let mut ids: Vec<&String> = cams.keys().collect();
     ids.sort();
+    let mut cameras = Vec::with_capacity(ids.len());
     for id in ids {
         let cam = &cams[id];
-        items.push_str(&format!(
-            "<li>{} ({}) — <a href=\"/api/cameras/{id}{auth_suffix}\">api</a></li>\n",
-            cam.id,
-            cam.status()
-        ));
-        previews.push_str(&format!(
-            "<h2>{}</h2><img src=\"/preview/{id}{auth_suffix}\" style=\"max-width:100%\"><br>\n",
-            cam.id
-        ));
+        let cfg = cam.config();
+        let raw_status = cam.status();
+        let status = if raw_status.eq_ignore_ascii_case("stopped") {
+            "Stopped".to_string()
+        } else if raw_status.eq_ignore_ascii_case("running") {
+            "Running".to_string()
+        } else {
+            raw_status
+        };
+        cameras.push(serde_json::json!({
+            "id": cam.id,
+            "name": cfg.display_name(),
+            "running": cam.is_running(),
+            "status": status,
+        }));
     }
-    let html = format!(
-        "<!DOCTYPE html><html><head><title>car-counter</title></head><body>
-<h1>car-counter</h1><ul>{items}</ul>{previews}
-<p>API: <a href=\"/api/health{auth_suffix}\">/api/health</a> · WebSocket: /ws/cameras/&#123;id&#125;</p>
-</body></html>"
-    );
+    let html = render_index(&cameras, &token);
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
@@ -839,10 +966,13 @@ pub fn router(state: AppState, cors_origins: &[String]) -> Router {
             .route("/cameras/{id}/stop", post(stop_one))
             .route("/cameras/{id}/detections", get(latest_detections))
             .route("/cameras/{id}/snapshot.jpg", get(snapshot))
+            .route("/cameras/{id}/frame.jpg", get(clean_snapshot))
             .route("/cameras/{id}/snapshots", get(list_snapshots))
             .route("/cameras/{id}/snapshots/{file}", get(download_snapshot))
             .route("/cameras/{id}/counts", get(counts))
             .route("/cameras/{id}/lines", get(get_lines).put(put_lines))
+            .route("/cameras/{id}/focus", get(get_focus).put(put_focus))
+            .route("/rtsp/devices", get(rtsp_devices))
             .route("/settings", get(get_settings).put(put_settings))
             .route("/events", get(events))
             .route("/openapi.json", get(openapi))
@@ -866,6 +996,263 @@ pub fn router(state: AppState, cors_origins: &[String]) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::Storage;
+    use std::sync::atomic::AtomicBool;
+    use tokio::sync::mpsc;
+
+    fn test_state() -> AppState {
+        test_state_with_mediamtx("http://127.0.0.1:1".into(), "rtsp://127.0.0.1:8554".into())
+    }
+
+    fn test_state_with_mediamtx(api_url: String, rtsp_url: String) -> AppState {
+        let storage = Arc::new(Storage::open(":memory:").unwrap());
+        storage
+            .upsert_camera("camera-01", "Cam", "rtsp://127.0.0.1/x", "rtsp", "running")
+            .unwrap();
+        let (storage_tx, _rx) = mpsc::channel(8);
+        let globals = PipelineGlobals {
+            det_cfg: Default::default(),
+            track_cfg: Default::default(),
+            video_cfg: Default::default(),
+            storage,
+            storage_tx,
+            show_lines: Arc::new(AtomicBool::new(true)),
+        };
+        let runtime = RuntimeCfg {
+            det_cfg: Default::default(),
+            track_cfg: Default::default(),
+            video_cfg: Default::default(),
+        };
+        let cfg = CameraConfig {
+            id: "camera-01".into(),
+            name: None,
+            source_type: "rtsp".into(),
+            url: "rtsp://127.0.0.1/x".into(),
+            enabled: true,
+            lines: vec![],
+        };
+        let shared = Arc::new(CameraShared::new(cfg, vec![], None));
+        let cameras = Arc::new(RwLock::new(HashMap::from([(
+            "camera-01".to_string(),
+            shared,
+        )])));
+        AppState {
+            cameras,
+            globals,
+            runtime: Arc::new(RwLock::new(runtime)),
+            api_token: Arc::new(RwLock::new(String::new())),
+            mediamtx_api: Arc::new(RwLock::new(api_url)),
+            mediamtx_rtsp: Arc::new(RwLock::new(rtsp_url)),
+        }
+    }
+
+    #[tokio::test]
+    async fn focus_endpoints_normalize_validate_and_persist() {
+        let state = test_state();
+        let id = || Path("camera-01".to_string());
+        assert_eq!(get_focus(State(state.clone()), id()).await.unwrap().0, None);
+
+        let raw = FocusRegion { x1: 0.9, y1: 0.8, x2: 0.1, y2: 0.2 };
+        let expected = FocusRegion { x1: 0.1, y1: 0.2, x2: 0.9, y2: 0.8 };
+        let put = put_focus(State(state.clone()), id(), Json(Some(raw)))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(put, Some(expected.clone()));
+        assert_eq!(
+            get_focus(State(state.clone()), id()).await.unwrap().0,
+            Some(expected.clone())
+        );
+        assert_eq!(
+            state.globals.storage.load_focus("camera-01").unwrap(),
+            Some(expected.clone())
+        );
+
+        let bad = FocusRegion { x1: 0.5, y1: 0.5, x2: 0.5, y2: 0.8 };
+        let e = put_focus(State(state.clone()), id(), Json(Some(bad)))
+            .await
+            .unwrap_err();
+        assert_eq!(e.0, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            state.globals.storage.load_focus("camera-01").unwrap(),
+            Some(expected)
+        );
+
+        assert_eq!(
+            put_focus(State(state.clone()), id(), Json(None)).await.unwrap().0,
+            None
+        );
+        assert_eq!(state.globals.storage.load_focus("camera-01").unwrap(), None);
+
+        let e = get_focus(State(state), Path("missing".into())).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn lines_endpoints_validate_replace_and_persist() {
+        let state = test_state();
+        let id = || Path("camera-01".to_string());
+        let lines = vec![
+            CountingLine {
+                id: Some(42),
+                camera_id: "other".into(),
+                name: "main".into(),
+                x1: 0.0,
+                y1: 0.5,
+                x2: 1.0,
+                y2: 0.5,
+            },
+            CountingLine {
+                id: None,
+                camera_id: "other".into(),
+                name: "side".into(),
+                x1: 0.2,
+                y1: 0.0,
+                x2: 0.2,
+                y2: 1.0,
+            },
+        ];
+        let saved = put_lines(State(state.clone()), id(), Json(lines))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(saved.len(), 2);
+        assert!(saved.iter().all(|l| l.camera_id == "camera-01" && l.id.is_some()));
+        assert_eq!(
+            get_lines(State(state.clone()), id()).await.unwrap().0,
+            saved
+        );
+        assert_eq!(
+            state.globals.storage.load_lines("camera-01").unwrap(),
+            saved
+        );
+
+        let bad = vec![CountingLine {
+            id: None,
+            camera_id: String::new(),
+            name: "  ".into(),
+            x1: 0.0,
+            y1: 0.5,
+            x2: 1.0,
+            y2: 0.5,
+        }];
+        let e = put_lines(State(state.clone()), id(), Json(bad))
+            .await
+            .unwrap_err();
+        assert_eq!(e.0, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            get_lines(State(state.clone()), id()).await.unwrap().0,
+            saved
+        );
+
+        let e = put_lines(State(state), Path("missing".into()), Json(vec![]))
+            .await
+            .unwrap_err();
+        assert_eq!(e.0, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn web_ui_embeds_cameras_and_escapes_script_end() {
+        let cameras = vec![serde_json::json!({
+            "id": "camera-01",
+            "name": "Car Wash Entrance",
+            "running": true,
+            "status": "Running",
+        })];
+        let html = render_index(&cameras, "secret</script>");
+        assert!(html.contains("<!DOCTYPE html>"));
+        assert!(html.contains("Car Wash Entrance"));
+        assert!(html.contains("camera-01"));
+        assert!(!html.contains("__CAMERAS_JSON__"));
+        assert!(!html.contains("__TOKEN_JSON__"));
+        assert!(html.contains("<\\/script>"));
+        assert!(!html.contains("secret</script>"));
+    }
+
+    #[tokio::test]
+    async fn rtsp_devices_lists_only_ready_mediamtx_paths() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = r#"{"itemCount":2,"pageCount":1,"items":[
+            {"name":"phone/stream","ready":true},
+            {"name":"offline","ready":false}
+        ]}"#;
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 1024];
+            let _ = socket.read(&mut request).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let state = test_state_with_mediamtx(
+            format!("http://{addr}"),
+            "rtsp://192.168.1.50:8554/".into(),
+        );
+        let res = rtsp_devices(State(state)).await.unwrap().0;
+        assert_eq!(
+            res["devices"],
+            serde_json::json!([{
+                "name": "phone/stream",
+                "url": "rtsp://192.168.1.50:8554/phone/stream"
+            }])
+        );
+
+        let bad = test_state_with_mediamtx(
+            "http://127.0.0.1:1".into(),
+            "rtsp://127.0.0.1:8554".into(),
+        );
+        let e = rtsp_devices(State(bad)).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::BAD_GATEWAY);
+    }
+
+    #[tokio::test]
+    async fn delete_camera_removes_it_from_state_and_storage() {
+        let state = test_state();
+        state.globals.storage.mark_api_camera("camera-01").unwrap();
+        assert_eq!(state.globals.storage.list_api_cameras().unwrap().len(), 1);
+        let res = delete_camera(State(state.clone()), Path("camera-01".into()))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(res["deleted"], true);
+        assert!(!state.cameras.read().await.contains_key("camera-01"));
+        assert!(state.globals.storage.list_api_cameras().unwrap().is_empty());
+        let e = delete_camera(State(state), Path("camera-01".into()))
+            .await
+            .unwrap_err();
+        assert_eq!(e.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn create_camera_is_persisted_as_api_managed() {
+        let state = test_state();
+        let body = || CameraUpsert {
+            id: "phone-1".into(),
+            name: Some("Gate".into()),
+            source_type: Some("rtsp".into()),
+            url: "rtsp://127.0.0.1:8554/phone/stream".into(),
+            enabled: Some(false),
+            lines: vec![],
+        };
+        let created = create_camera(State(state.clone()), Json(body()))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(created["id"], "phone-1");
+        assert_eq!(created["name"], "Gate");
+        let cams = state.globals.storage.list_api_cameras().unwrap();
+        assert_eq!(cams.len(), 1);
+        assert_eq!(cams[0].id, "phone-1");
+        assert_eq!(cams[0].url, "rtsp://127.0.0.1:8554/phone/stream");
+
+        let e = create_camera(State(state), Json(body())).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::CONFLICT);
+    }
 
     #[test]
     fn parses_snapshot_filenames() {

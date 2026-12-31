@@ -1,54 +1,763 @@
 {
   "openapi": "3.0.3",
-  "info": { "title": "car-counter API", "version": "1.0.0", "description": "Vehicle detection backend. Legacy unversioned /api routes mirror everything under /api/v1." },
+  "info": {
+    "title": "car-counter API",
+    "version": "1.0.0",
+    "description": "Vehicle detection backend. Legacy unversioned /api routes mirror everything under /api/v1."
+  },
   "servers": [{ "url": "/" }],
   "security": [{ "BearerAuth": [] }],
   "components": {
     "securitySchemes": {
-      "BearerAuth": { "type": "http", "scheme": "bearer", "description": "Required when server.api_token is set. Preview/WebSocket also accept ?token=." }
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Required when server.api_token is set. Preview/WebSocket also accept ?token=."
+      }
     },
     "schemas": {
-      "Error": { "type": "object", "properties": { "error": { "type": "string" } } },
-      "BBox": { "type": "object", "required": ["x", "y", "width", "height"], "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "width": { "type": "number" }, "height": { "type": "number" } } },
-      "Detection": { "type": "object", "properties": { "track_id": { "type": "integer" }, "class": { "type": "string", "enum": ["car", "motorcycle", "bus", "truck"] }, "confidence": { "type": "number" }, "bbox": { "$ref": "#/components/schemas/BBox" } } },
-      "DetectionResult": { "type": "object", "properties": { "camera_id": { "type": "string" }, "frame_timestamp": { "type": "string", "format": "date-time", "nullable": true }, "frame_seq": { "type": "integer" }, "frame_width": { "type": "integer" }, "frame_height": { "type": "integer" }, "detections": { "type": "array", "items": { "$ref": "#/components/schemas/Detection" } }, "inference_ms": { "type": "number" }, "fps": { "type": "number" } } },
-      "CountingLine": { "type": "object", "required": ["name", "x1", "y1", "x2", "y2"], "properties": { "id": { "type": "integer", "nullable": true }, "camera_id": { "type": "string" }, "name": { "type": "string" }, "x1": { "type": "number" }, "y1": { "type": "number" }, "x2": { "type": "number" }, "y2": { "type": "number" } } },
-      "CameraInfo": { "type": "object", "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "source_type": { "type": "string" }, "url": { "type": "string", "description": "Password-redacted source URL" }, "enabled": { "type": "boolean" }, "status": { "type": "string" }, "running": { "type": "boolean" }, "fps": { "type": "number" }, "inference_ms": { "type": "number" }, "last_frame_at": { "type": "string", "format": "date-time", "nullable": true }, "frames_processed": { "type": "integer" }, "lines": { "type": "array", "items": { "$ref": "#/components/schemas/CountingLine" } } } },
-      "Health": { "type": "object", "properties": { "status": { "type": "string" }, "cameras": { "type": "array", "items": { "type": "object", "properties": { "id": { "type": "string" }, "status": { "type": "string" }, "running": { "type": "boolean" }, "fps": { "type": "number" }, "inference_ms": { "type": "number" } } } } } },
-      "Counts": { "type": "object", "properties": { "camera_id": { "type": "string" }, "period": { "type": "string", "enum": ["hour", "day", "month"] }, "buckets": { "type": "array", "items": { "type": "object", "properties": { "period_start": { "type": "string" }, "period": { "type": "string" }, "direction": { "type": "string" }, "line_id": { "type": "integer" }, "line_name": { "type": "string" }, "counts": { "type": "object", "additionalProperties": { "type": "integer" } } } } } } },
-      "Event": { "type": "object", "properties": { "id": { "type": "integer" }, "camera_id": { "type": "string" }, "line_id": { "type": "integer", "nullable": true }, "line_name": { "type": "string" }, "session_id": { "type": "string" }, "tracking_id": { "type": "integer" }, "class": { "type": "string" }, "direction": { "type": "string" }, "confidence": { "type": "number" }, "occurred_at": { "type": "string", "format": "date-time" } } },
-      "SnapshotItem": { "type": "object", "properties": { "filename": { "type": "string" }, "url": { "type": "string" }, "captured_at": { "type": "string", "format": "date-time", "nullable": true }, "frame_seq": { "type": "integer", "nullable": true }, "track_id": { "type": "integer", "nullable": true }, "size_bytes": { "type": "integer" } } }
+      "Error": {
+        "type": "object",
+        "properties": { "error": { "type": "string" } }
+      },
+      "BBox": {
+        "type": "object",
+        "required": ["x", "y", "width", "height"],
+        "properties": {
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "width": { "type": "number" },
+          "height": { "type": "number" }
+        }
+      },
+      "FocusRegion": {
+        "type": "object",
+        "description": "Normalized rectangle (0..1); vehicles outside are ignored.",
+        "required": ["x1", "y1", "x2", "y2"],
+        "properties": {
+          "x1": { "type": "number" },
+          "y1": { "type": "number" },
+          "x2": { "type": "number" },
+          "y2": { "type": "number" }
+        }
+      },
+      "Detection": {
+        "type": "object",
+        "properties": {
+          "track_id": { "type": "integer" },
+          "class": {
+            "type": "string",
+            "enum": ["car", "motorcycle", "bus", "truck"]
+          },
+          "confidence": { "type": "number" },
+          "bbox": { "$ref": "#/components/schemas/BBox" }
+        }
+      },
+      "DetectionResult": {
+        "type": "object",
+        "properties": {
+          "camera_id": { "type": "string" },
+          "frame_timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "frame_seq": { "type": "integer" },
+          "frame_width": { "type": "integer" },
+          "frame_height": { "type": "integer" },
+          "detections": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Detection" }
+          },
+          "inference_ms": { "type": "number" },
+          "fps": { "type": "number" }
+        }
+      },
+      "CountingLine": {
+        "type": "object",
+        "required": ["name", "x1", "y1", "x2", "y2"],
+        "properties": {
+          "id": { "type": "integer", "nullable": true },
+          "camera_id": { "type": "string" },
+          "name": { "type": "string" },
+          "x1": { "type": "number" },
+          "y1": { "type": "number" },
+          "x2": { "type": "number" },
+          "y2": { "type": "number" }
+        }
+      },
+      "CameraInfo": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "source_type": { "type": "string" },
+          "url": {
+            "type": "string",
+            "description": "Password-redacted source URL"
+          },
+          "enabled": { "type": "boolean" },
+          "status": { "type": "string" },
+          "running": { "type": "boolean" },
+          "fps": { "type": "number" },
+          "inference_ms": { "type": "number" },
+          "last_frame_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "frames_processed": { "type": "integer" },
+          "lines": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/CountingLine" }
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string" },
+          "cameras": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string" },
+                "status": { "type": "string" },
+                "running": { "type": "boolean" },
+                "fps": { "type": "number" },
+                "inference_ms": { "type": "number" }
+              }
+            }
+          }
+        }
+      },
+      "Counts": {
+        "type": "object",
+        "properties": {
+          "camera_id": { "type": "string" },
+          "period": { "type": "string", "enum": ["hour", "day", "month"] },
+          "buckets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "period_start": { "type": "string" },
+                "period": { "type": "string" },
+                "direction": { "type": "string" },
+                "line_id": { "type": "integer" },
+                "line_name": { "type": "string" },
+                "counts": {
+                  "type": "object",
+                  "additionalProperties": { "type": "integer" }
+                }
+              }
+            }
+          }
+        }
+      },
+      "Event": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer" },
+          "camera_id": { "type": "string" },
+          "line_id": { "type": "integer", "nullable": true },
+          "line_name": { "type": "string" },
+          "session_id": { "type": "string" },
+          "tracking_id": { "type": "integer" },
+          "class": { "type": "string" },
+          "direction": { "type": "string" },
+          "confidence": { "type": "number" },
+          "occurred_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "SnapshotItem": {
+        "type": "object",
+        "properties": {
+          "filename": { "type": "string" },
+          "url": { "type": "string" },
+          "captured_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "frame_seq": { "type": "integer", "nullable": true },
+          "track_id": { "type": "integer", "nullable": true },
+          "size_bytes": { "type": "integer" }
+        }
+      }
     }
   },
   "paths": {
-    "/api/v1/health": { "get": { "summary": "Service and per-camera health", "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Health" } } } } } } },
+    "/api/v1/health": {
+      "get": {
+        "summary": "Service and per-camera health",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Health" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cameras": {
-      "get": { "summary": "List cameras", "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/CameraInfo" } } } } } } },
-      "post": { "summary": "Register camera", "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["id", "url"], "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "source_type": { "type": "string", "enum": ["rtsp", "rtsps", "file", "v4l2", "usb"] }, "url": { "type": "string" }, "enabled": { "type": "boolean" }, "lines": { "type": "array", "items": { "$ref": "#/components/schemas/CountingLine" } } } } } }, "responses": { "200": { "description": "Created camera" }, "400": { "description": "Invalid", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }, "409": { "description": "Duplicate id" } } }
-    }},
+      "get": {
+        "summary": "List cameras",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/CameraInfo" }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Register camera",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["id", "url"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "name": { "type": "string" },
+                  "source_type": {
+                    "type": "string",
+                    "enum": ["rtsp", "rtsps", "file", "v4l2", "usb"]
+                  },
+                  "url": { "type": "string" },
+                  "enabled": { "type": "boolean" },
+                  "lines": {
+                    "type": "array",
+                    "items": { "$ref": "#/components/schemas/CountingLine" }
+                  }
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": { "description": "Created camera" },
+            "400": {
+              "description": "Invalid",
+              "content": {
+                "application/json": {
+                  "schema": { "$ref": "#/components/schemas/Error" }
+                }
+              }
+            },
+            "409": { "description": "Duplicate id" }
+          }
+        }
+      }
+    },
     "/api/v1/cameras/{id}": {
-      "get": { "summary": "Get camera", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "OK" }, "404": { "description": "Not found" } } },
-      "patch": { "summary": "Update camera (name/source_type/url/enabled)", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "name": { "type": "string" }, "source_type": { "type": "string" }, "url": { "type": "string" }, "enabled": { "type": "boolean" } } } } }, "responses": { "200": { "description": "OK" }, "404": { "description": "Not found" } } },
-      "delete": { "summary": "Remove camera", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Deleted" }, "404": { "description": "Not found" } } }
-    }},
-    "/api/v1/cameras/{id}/start": { "post": { "summary": "Start processing", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "OK" } } } },
-    "/api/v1/cameras/{id}/stop": { "post": { "summary": "Stop processing", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "OK" } } } },
-    "/api/v1/cameras/{id}/detections": { "get": { "summary": "Latest detections with track IDs", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DetectionResult" } } } } } } },
-    "/api/v1/cameras/{id}/snapshot.jpg": { "get": { "summary": "Latest annotated frame as JPEG", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "JPEG", "content": { "image/jpeg": {} } }, "404": { "description": "No frame yet" } } } },
-    "/api/v1/cameras/{id}/snapshots": { "get": { "summary": "Saved per-vehicle snapshots, newest first", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }, { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 100 } }, { "name": "offset", "in": "query", "schema": { "type": "integer", "default": 0 } }], "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "object", "properties": { "camera_id": { "type": "string" }, "total": { "type": "integer" }, "limit": { "type": "integer" }, "offset": { "type": "integer" }, "snapshots": { "type": "array", "items": { "$ref": "#/components/schemas/SnapshotItem" } } } } } } } } }},
-    "/api/v1/cameras/{id}/snapshots/{file}": { "get": { "summary": "Download one saved snapshot", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }, { "name": "file", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "JPEG", "content": { "image/jpeg": {} } }, "404": { "description": "Not found" } } } },
-    "/api/v1/cameras/{id}/counts": { "get": { "summary": "Aggregated counts (Asia/Manila buckets)", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }, { "name": "period", "in": "query", "schema": { "type": "string", "enum": ["hour", "day", "month"], "default": "hour" } }, { "name": "from", "in": "query", "schema": { "type": "string" } }, { "name": "to", "in": "query", "schema": { "type": "string" } }, { "name": "direction", "in": "query", "schema": { "type": "string" } }, { "name": "line_id", "in": "query", "schema": { "type": "integer" } }], "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Counts" } } } } } }},
+      "get": {
+        "summary": "Get camera",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "OK" },
+          "404": { "description": "Not found" }
+        }
+      },
+      "patch": {
+        "summary": "Update camera (name/source_type/url/enabled)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "source_type": { "type": "string" },
+                  "url": { "type": "string" },
+                  "enabled": { "type": "boolean" }
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": { "description": "OK" },
+            "404": { "description": "Not found" }
+          }
+        },
+        "delete": {
+          "summary": "Remove camera",
+          "parameters": [
+            {
+              "name": "id",
+              "in": "path",
+              "required": true,
+              "schema": { "type": "string" }
+            }
+          ],
+          "responses": {
+            "200": { "description": "Deleted" },
+            "404": { "description": "Not found" }
+          }
+        }
+      }
+    },
+    "/api/v1/cameras/{id}/start": {
+      "post": {
+        "summary": "Start processing",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/v1/cameras/{id}/stop": {
+      "post": {
+        "summary": "Stop processing",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/v1/cameras/{id}/detections": {
+      "get": {
+        "summary": "Latest detections with track IDs",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DetectionResult" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cameras/{id}/snapshot.jpg": {
+      "get": {
+        "summary": "Latest annotated frame as JPEG",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "JPEG", "content": { "image/jpeg": {} } },
+          "404": { "description": "No frame yet" }
+        }
+      }
+    },
+    "/api/v1/cameras/{id}/frame.jpg": {
+      "get": {
+        "summary": "Latest clean (unannotated) frame as JPEG",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "JPEG", "content": { "image/jpeg": {} } },
+          "404": { "description": "No frame yet" }
+        }
+      }
+    },
+    "/api/v1/cameras/{id}/snapshots": {
+      "get": {
+        "summary": "Saved per-vehicle snapshots, newest first",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": { "type": "integer", "default": 100 }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": { "type": "integer", "default": 0 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "camera_id": { "type": "string" },
+                    "total": { "type": "integer" },
+                    "limit": { "type": "integer" },
+                    "offset": { "type": "integer" },
+                    "snapshots": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/SnapshotItem" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cameras/{id}/snapshots/{file}": {
+      "get": {
+        "summary": "Download one saved snapshot",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "JPEG", "content": { "image/jpeg": {} } },
+          "404": { "description": "Not found" }
+        }
+      }
+    },
+    "/api/v1/cameras/{id}/counts": {
+      "get": {
+        "summary": "Aggregated counts (Asia/Manila buckets)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["hour", "day", "month"],
+              "default": "hour"
+            }
+          },
+          { "name": "from", "in": "query", "schema": { "type": "string" } },
+          { "name": "to", "in": "query", "schema": { "type": "string" } },
+          {
+            "name": "direction",
+            "in": "query",
+            "schema": { "type": "string" }
+          },
+          { "name": "line_id", "in": "query", "schema": { "type": "integer" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Counts" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cameras/{id}/lines": {
-      "get": { "summary": "Counting lines", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "OK" } } },
-      "put": { "summary": "Replace counting lines", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/CountingLine" } } } } }, "responses": { "200": { "description": "OK" } } }
+      "get": {
+        "summary": "Counting lines",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      },
+      "put": {
+        "summary": "Replace counting lines",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": { "$ref": "#/components/schemas/CountingLine" }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/v1/cameras/{id}/focus": {
+      "get": {
+        "summary": "Detection focus area (null = whole frame)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    { "$ref": "#/components/schemas/FocusRegion" },
+                    { "type": "null" }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Set or clear the detection focus area",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  { "$ref": "#/components/schemas/FocusRegion" },
+                  { "type": "null" }
+                ]
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "OK" } }
+      }
     },
     "/api/v1/settings": {
-      "get": { "summary": "Runtime display settings", "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "object", "properties": { "show_lines": { "type": "boolean" } } } } } } } },
-      "put": { "summary": "Update runtime display settings", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "show_lines": { "type": "boolean" } } } } } }, "responses": { "200": { "description": "OK" } } }
+      "get": {
+        "summary": "Runtime display settings",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": { "show_lines": { "type": "boolean" } }
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Update runtime display settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": { "show_lines": { "type": "boolean" } }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "OK" } }
+      }
     },
-    "/api/v1/events": { "get": { "summary": "Crossing events, newest first", "parameters": [{ "name": "camera_id", "in": "query", "schema": { "type": "string" } }, { "name": "class", "in": "query", "schema": { "type": "string" } }, { "name": "direction", "in": "query", "schema": { "type": "string" } }, { "name": "from", "in": "query", "schema": { "type": "string" } }, { "name": "to", "in": "query", "schema": { "type": "string" } }, { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 100 } }, { "name": "offset", "in": "query", "schema": { "type": "integer", "default": 0 } }], "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "object", "properties": { "events": { "type": "array", "items": { "$ref": "#/components/schemas/Event" } }, "limit": { "type": "integer" }, "offset": { "type": "integer" } } } } } } } }},
-    "/api/v1/openapi.json": { "get": { "summary": "This OpenAPI document", "responses": { "200": { "description": "OK", "content": { "application/json": {} } } } } },
-    "/preview/{id}": { "get": { "summary": "MJPEG annotated preview (multipart/x-mixed-replace)", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "MJPEG stream", "content": { "multipart/x-mixed-replace": {} } } } } },
-    "/ws/cameras/{id}": { "get": { "summary": "WebSocket: DetectionResult JSON per processed frame (also at /api/v1/ws/cameras/{id})", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "101": { "description": "Switching protocols" } } } }
+    "/api/v1/events": {
+      "get": {
+        "summary": "Crossing events, newest first",
+        "parameters": [
+          {
+            "name": "camera_id",
+            "in": "query",
+            "schema": { "type": "string" }
+          },
+          { "name": "class", "in": "query", "schema": { "type": "string" } },
+          {
+            "name": "direction",
+            "in": "query",
+            "schema": { "type": "string" }
+          },
+          { "name": "from", "in": "query", "schema": { "type": "string" } },
+          { "name": "to", "in": "query", "schema": { "type": "string" } },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": { "type": "integer", "default": 100 }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": { "type": "integer", "default": 0 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "events": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/Event" }
+                    },
+                    "limit": { "type": "integer" },
+                    "offset": { "type": "integer" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/rtsp/devices": {
+      "get": {
+        "summary": "Published MediaMTX streams available for adding a camera",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "devices": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": { "type": "string" },
+                          "url": { "type": "string" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/openapi.json": {
+      "get": {
+        "summary": "This OpenAPI document",
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": {} } }
+        }
+      }
+    },
+    "/preview/{id}": {
+      "get": {
+        "summary": "MJPEG annotated preview (multipart/x-mixed-replace)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "MJPEG stream",
+            "content": { "multipart/x-mixed-replace": {} }
+          }
+        }
+      }
+    },
+    "/ws/cameras/{id}": {
+      "get": {
+        "summary": "WebSocket: DetectionResult JSON per processed frame (also at /api/v1/ws/cameras/{id})",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": { "101": { "description": "Switching protocols" } }
+      }
+    }
   }
 }

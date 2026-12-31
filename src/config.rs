@@ -126,6 +126,24 @@ impl Default for DatabaseConfig {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct MediaMtxConfig {
+    /// MediaMTX control API (v3 paths list) used to discover published streams.
+    pub api_url: String,
+    /// Base RTSP URL returned to mobile clients for each published path.
+    pub rtsp_url: String,
+}
+
+impl Default for MediaMtxConfig {
+    fn default() -> Self {
+        Self {
+            api_url: "http://127.0.0.1:9997".into(),
+            rtsp_url: "rtsp://127.0.0.1:8554".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CameraConfig {
     pub id: String,
@@ -222,6 +240,7 @@ pub struct AppConfig {
     pub video: VideoConfig,
     pub server: ServerConfig,
     pub database: DatabaseConfig,
+    pub mediamtx: MediaMtxConfig,
     pub cameras: Vec<CameraConfig>,
 }
 
