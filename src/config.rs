@@ -173,7 +173,8 @@ impl CameraConfig {
 }
 
 /// Accept only expected source schemes. File paths are allowed for `file`
-/// sources (test clips); `v4l2` expects a `/dev/videoN` device.
+/// sources (test clips); `v4l2` expects a `/dev/videoN` device, while `usb`
+/// uses V4L2 on Unix and DirectShow (`video=...`/`audio=...`) on Windows.
 pub fn validate_source(source_type: &str, url: &str) -> Result<()> {
     match source_type.to_ascii_lowercase().as_str() {
         "rtsp" | "rtsps" => {
@@ -186,12 +187,29 @@ pub fn validate_source(source_type: &str, url: &str) -> Result<()> {
                 bail!("file source url must be a local path");
             }
         }
-        "v4l2" | "usb" => {
-            if !url.starts_with("/dev/video") {
-                bail!("v4l2 source url must be a /dev/videoN device");
-            }
-        }
-        other => bail!("unknown source_type '{other}' (expected rtsp, file or v4l2)"),
+        "v4l2" => validate_v4l2(url)?,
+        "usb" => validate_usb(url)?,
+        other => bail!("unknown source_type '{other}' (expected rtsp, rtsps, file, v4l2 or usb)"),
+    }
+    Ok(())
+}
+
+fn validate_v4l2(url: &str) -> Result<()> {
+    if !url.starts_with("/dev/video") {
+        bail!("v4l2 source url must be a /dev/videoN device");
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn validate_usb(url: &str) -> Result<()> {
+    validate_v4l2(url)
+}
+
+#[cfg(windows)]
+fn validate_usb(url: &str) -> Result<()> {
+    if !(url.starts_with("video=") || url.starts_with("audio=")) {
+        bail!("usb source on Windows must be a DirectShow device (video=<name> or audio=<name>)");
     }
     Ok(())
 }
@@ -288,5 +306,18 @@ mod tests {
         assert!(validate_source("file", "https://evil/clip.mp4").is_err());
         assert!(validate_source("v4l2", "/dev/video0").is_ok());
         assert!(validate_source("v4l2", "/etc/passwd").is_err());
+        #[cfg(not(windows))]
+        {
+            assert!(validate_source("usb", "/dev/video0").is_ok());
+            assert!(validate_source("usb", "/etc/passwd").is_err());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn validates_dshow_usb_sources() {
+        assert!(validate_source("usb", "video=Integrated Camera").is_ok());
+        assert!(validate_source("usb", "audio=Microphone").is_ok());
+        assert!(validate_source("usb", "Integrated Camera").is_err());
     }
 }

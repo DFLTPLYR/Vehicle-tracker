@@ -144,16 +144,31 @@ fn input_args(cam: &CameraConfig, video_cfg: &VideoConfig, for_probe: bool) -> V
             "-i".into(),
             cam.url.clone(),
         ],
-        "v4l2" | "usb" => vec![
-            "-f".into(),
-            "v4l2".into(),
-            "-framerate".into(),
-            "30".into(),
-            "-i".into(),
-            cam.url.clone(),
-        ],
+        "v4l2" => v4l2_args(&cam.url),
+        "usb" => usb_args(&cam.url),
         _ => vec!["-i".into(), cam.url.clone()],
     }
+}
+
+fn v4l2_args(url: &str) -> Vec<String> {
+    vec![
+        "-f".into(),
+        "v4l2".into(),
+        "-framerate".into(),
+        "30".into(),
+        "-i".into(),
+        url.into(),
+    ]
+}
+
+#[cfg(not(windows))]
+fn usb_args(url: &str) -> Vec<String> {
+    v4l2_args(url)
+}
+
+#[cfg(windows)]
+fn usb_args(url: &str) -> Vec<String> {
+    vec!["-f".into(), "dshow".into(), "-i".into(), url.into()]
 }
 
 pub fn ffmpeg_args(
@@ -359,6 +374,28 @@ mod tests {
             joined.contains("fps=5,transpose=1,scale=720:1280"),
             "got {joined}"
         );
+    }
+
+    #[test]
+    fn builds_usb_args() {
+        let cam = CameraConfig {
+            id: "c1".into(),
+            name: None,
+            source_type: "usb".into(),
+            url: if cfg!(windows) {
+                "video=Integrated Camera".into()
+            } else {
+                "/dev/video0".into()
+            },
+            enabled: true,
+            lines: vec![],
+        };
+        let joined = ffmpeg_args(&cam, &VideoConfig::default(), 640, 480, 5).join(" ");
+        if cfg!(windows) {
+            assert!(joined.contains("-f dshow -i video=Integrated Camera"), "got {joined}");
+        } else {
+            assert!(joined.contains("-f v4l2 -framerate 30 -i /dev/video0"), "got {joined}");
+        }
     }
 
     #[test]
