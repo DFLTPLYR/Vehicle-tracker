@@ -31,7 +31,7 @@ stall_timeout_seconds = 5
 max_backoff_seconds = 10
 
 [server]
-host = "127.0.0.1"
+host = "0.0.0.0"
 port = 8080
 # Set to require `Authorization: Bearer <token>` (or ?token= for /preview and /ws) on all endpoints.
 api_token = ""
