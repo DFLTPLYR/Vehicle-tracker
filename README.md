@@ -50,8 +50,8 @@ ffmpeg for you.
 The `.github/workflows/windows.yml` workflow builds and tests on
 `windows-latest` and uploads a ready-to-run `car-counter-windows-x64`
 artifact containing `car-counter.exe`, `ffmpeg.exe`, `ffprobe.exe`,
-`onnxruntime.dll`, the model, `config/default.toml`, and `run.bat`. For the
-full Windows server + MediaMTX + phone setup, see
+`onnxruntime.dll`, `mediamtx.exe`, the model, `config/default.toml`, and
+`run.bat`. For the full Windows server + phone setup, see
 [Windows server to mobile (LAN)](#windows-server-to-mobile-lan); for
 building from source on Windows see
 [Building the server on Windows from source](#building-the-server-on-windows-from-source).
@@ -64,8 +64,8 @@ runs both build workflows and attaches `car-counter-windows-x64.zip` and
 
 ## Windows server to mobile (LAN)
 
-The server binary itself only needs `car-counter.exe`, `ffmpeg.exe`,
-`ffprobe.exe`, `onnxruntime.dll`, the model, `config/default.toml` and
+The server only needs `car-counter.exe`, `ffmpeg.exe`, `ffprobe.exe`,
+`onnxruntime.dll`, `mediamtx.exe`, the model, `config/default.toml` and
 `data/` (created automatically). The `car-counter-windows-x64` artifact from
 the Actions tab or a release zip already contains all of them.
 
@@ -80,39 +80,32 @@ the Actions tab or a release zip already contains all of them.
    api_token = "choose-a-secret"
    ```
 
-   Leave `[mediamtx]` at the defaults when MediaMTX runs on the same PC:
+   Leave `[mediamtx]` at the defaults:
    `api_url = "http://127.0.0.1:9997"`, `rtsp_url = "rtsp://127.0.0.1:8554"`.
 
-2. **Install MediaMTX** (only needed for RTSP streams, including the phone
-   camera) — download
-   `mediamtx_windows_amd64.zip` from
-   <https://github.com/bluenviron/mediamtx/releases>, extract it, and run
-   `mediamtx.exe`. Its defaults listen on RTSP port `8554` and control API
-   port `9997`. Keep this window open.
-
-3. **Publish the phone stream with Larix or another RTSP app** — set the
+2. **Publish the phone stream with Larix or another RTSP app** — set the
    target to `rtsp://<PC-IP>:8554/phone/stream` (for example
    `rtsp://192.168.1.50:8554/phone/stream`). The path name `phone/stream`
    will appear as an available stream in the mobile app. Mount the phone
    upright/landscape as needed — check the backend preview and set
    `[video] rotate_degrees` in `config\default.toml` if it is sideways.
 
-4. **Start the server** — double-click `run.bat` (or run
-   `car-counter.exe config\default.toml` after setting
-   `ORT_DYLIB_PATH=onnxruntime.dll`). On first launch allow
-   `car-counter.exe` through Windows Firewall on **Private networks**, and
-   allow inbound TCP on port `8554` if needed for the phone stream, or run
-   this in an elevated PowerShell:
+3. **Start the server** — double-click `run.bat`; it starts the bundled
+   `mediamtx.exe` (RTSP port `8554`, control API port `9997`) and then
+   `car-counter.exe`, and stops MediaMTX when the server exits. On first
+   launch allow `car-counter.exe` and `mediamtx.exe` through Windows
+   Firewall on **Private networks**, and allow inbound TCP on port `8554`
+   if needed for the phone stream, or run this in an elevated PowerShell:
 
    ```powershell
    New-NetFirewallRule -DisplayName "car-counter 8080" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow -Profile Private
    New-NetFirewallRule -DisplayName "MediaMTX RTSP 8554" -Direction Inbound -Protocol TCP -LocalPort 8554 -Action Allow -Profile Private
    ```
 
-   If you only view the phone's stream on the same PC, keep `run.bat` and
-   `mediamtx.exe` running; there are no cameras configured by default.
+   There are no cameras configured by default; add one from the phone in
+   step 5.
 
-5. **Find the Windows LAN IPv4 address** with `ipconfig` (use the adapter on
+4. **Find the Windows LAN IPv4 address** with `ipconfig` (use the adapter on
    the same Wi-Fi/LAN as the phone, e.g. `192.168.1.50`) and confirm the
    listener is up:
 
@@ -120,7 +113,7 @@ the Actions tab or a release zip already contains all of them.
    netstat -ano | findstr :8080
    ```
 
-6. **Add the camera from the phone** — install `vehicle-tracker-android-apk`
+5. **Add the camera from the phone** — install `vehicle-tracker-android-apk`
    on the phone, connect it to the same Wi-Fi/LAN, open Settings (gear
    icon), and enter:
    - Server URL: `http://192.168.1.50:8080` (your PC's IP, no trailing slash)
@@ -159,8 +152,9 @@ target\release\car-counter.exe config\default.toml
 `run.bat` is kept at the repo root and copied into the Windows release
 package by `.github/workflows/windows.yml`. Place the exe next to
 `config\`, `models\`, `ffmpeg.exe`/`ffprobe.exe`, and `onnxruntime.dll`,
-then double-click `run.bat`; it points ONNX Runtime at the bundled DLL and
-puts its own folder on `PATH` so the bundled ffmpeg/ffprobe are found.
+then double-click `run.bat`; it starts the bundled `mediamtx.exe` (if present), points ONNX
+Runtime at the bundled DLL, and puts its own folder on `PATH` so the bundled
+ffmpeg/ffprobe are found.
 
 RTSP and `file` sources work normally; `usb` uses DirectShow, with
 `url = "video=<device name>"` (for example `video=Integrated Camera`). Run
