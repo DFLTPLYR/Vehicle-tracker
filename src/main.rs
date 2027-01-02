@@ -55,6 +55,9 @@ async fn main() -> Result<()> {
         );
     }
 
+    #[cfg(windows)]
+    let _mediamtx = spawn_mediamtx();
+
     let storage = Arc::new(Storage::open(&cfg.database.path).context("opening database")?);
     let (storage_tx, mut storage_rx) = mpsc::channel::<CrossingEvent>(1024);
     {
@@ -176,6 +179,36 @@ async fn shutdown_signal() {
     }
     #[cfg(not(unix))]
     ctrl_c.await;
+}
+
+#[cfg(windows)]
+struct MediaMtxGuard(std::process::Child);
+
+#[cfg(windows)]
+impl Drop for MediaMtxGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(windows)]
+fn spawn_mediamtx() -> Option<MediaMtxGuard> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let exe = dir.join("mediamtx.exe");
+    if !exe.exists() {
+        return None;
+    }
+    match std::process::Command::new(&exe).current_dir(&dir).spawn() {
+        Ok(child) => {
+            info!(path = %exe.display(), "started bundled MediaMTX");
+            Some(MediaMtxGuard(child))
+        }
+        Err(e) => {
+            warn!(path = %exe.display(), error = %e, "failed to start bundled MediaMTX");
+            None
+        }
+    }
 }
 
 fn resolve_config_path(arg: Option<&str>) -> std::path::PathBuf {
