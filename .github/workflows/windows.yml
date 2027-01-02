@@ -13,6 +13,7 @@ jobs:
     runs-on: windows-latest
     env:
       ONNXRUNTIME_VERSION: "1.32.0"
+      MEDIAMTX_VERSION: "1.23.0"
 
     steps:
       - uses: actions/checkout@v4
@@ -41,6 +42,13 @@ jobs:
           Invoke-WebRequest $url -OutFile ffmpeg.zip
           Expand-Archive ffmpeg.zip -DestinationPath ffmpeg
 
+      - name: Download MediaMTX
+        shell: pwsh
+        run: |
+          $url = "https://github.com/bluenviron/mediamtx/releases/download/v${env:MEDIAMTX_VERSION}/mediamtx_v${env:MEDIAMTX_VERSION}_windows_amd64.zip"
+          Invoke-WebRequest $url -OutFile mediamtx.zip
+          Expand-Archive mediamtx.zip -DestinationPath mediamtx
+
       - name: Download model
         shell: pwsh
         run: |
@@ -62,6 +70,8 @@ jobs:
               Select-Object -First 1
             Copy-Item $found.FullName $dist
           }
+          $mtx = Get-ChildItem mediamtx -Recurse -Filter mediamtx.exe | Select-Object -First 1
+          Copy-Item $mtx.FullName $dist
           Copy-Item config/default.toml "$dist/config/default.toml"
           Copy-Item models/yolox_tiny.onnx "$dist/models/yolox_tiny.onnx"
           Copy-Item run.bat "$dist/run.bat"
@@ -70,6 +80,9 @@ jobs:
           }
           if (!(Test-Path "$dist/car-counter.exe")) {
             throw "car-counter.exe was not copied into the Windows package"
+          }
+          if (!(Test-Path "$dist/mediamtx.exe")) {
+            throw "mediamtx.exe was not copied into the Windows package"
           }
           Compress-Archive -Path $dist -DestinationPath car-counter-windows-x64.zip
 
