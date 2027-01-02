@@ -157,9 +157,10 @@ target\release\car-counter.exe config\default.toml
 ```
 
 `run.bat` is kept at the repo root and copied into the Windows release
-package by `.github/workflows/windows.yml` (use it when you place the exe
-next to `config\`, `models\`, `ffmpeg.exe`/`ffprobe.exe`, and
-`onnxruntime.dll`).
+package by `.github/workflows/windows.yml`. Place the exe next to
+`config\`, `models\`, `ffmpeg.exe`/`ffprobe.exe`, and `onnxruntime.dll`,
+then double-click `run.bat`; it points ONNX Runtime at the bundled DLL and
+puts its own folder on `PATH` so the bundled ffmpeg/ffprobe are found.
 
 RTSP and `file` sources work normally; `usb` uses DirectShow, with
 `url = "video=<device name>"` (for example `video=Integrated Camera`). Run
