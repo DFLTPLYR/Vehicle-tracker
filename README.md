@@ -90,11 +90,13 @@ the Actions tab or a release zip already contains all of them.
    upright/landscape as needed — check the backend preview and set
    `[video] rotate_degrees` in `config\default.toml` if it is sideways.
 
-3. **Start the server** — double-click `run.bat`; it starts the bundled
-   `mediamtx.exe` (RTSP port `8554`, control API port `9997`) and then
-   `car-counter.exe`, and stops MediaMTX when the server exits. On first
-   launch allow `car-counter.exe` and `mediamtx.exe` through Windows
-   Firewall on **Private networks**, and allow inbound TCP on port `8554`
+3. **Start the server** — double-click `run.bat` (or run
+   `car-counter.exe config\default.toml` after setting
+   `ORT_DYLIB_PATH=onnxruntime.dll`). On Windows `car-counter.exe`
+   automatically starts the bundled `mediamtx.exe` next to it (RTSP port
+   `8554`, control API port `9997`) and stops it on exit. On first launch
+   allow `car-counter.exe` and `mediamtx.exe` through Windows Firewall on
+   **Private networks**, and allow inbound TCP on port `8554`
    if needed for the phone stream, or run this in an elevated PowerShell:
 
    ```powershell
@@ -152,9 +154,10 @@ target\release\car-counter.exe config\default.toml
 `run.bat` is kept at the repo root and copied into the Windows release
 package by `.github/workflows/windows.yml`. Place the exe next to
 `config\`, `models\`, `ffmpeg.exe`/`ffprobe.exe`, and `onnxruntime.dll`,
-then double-click `run.bat`; it starts the bundled `mediamtx.exe` (if present), points ONNX
-Runtime at the bundled DLL, and puts its own folder on `PATH` so the bundled
-ffmpeg/ffprobe are found.
+then double-click `run.bat`; it points ONNX Runtime at the bundled DLL and puts its own folder
+on `PATH` so the bundled ffmpeg/ffprobe are found. On Windows,
+`car-counter.exe` starts the bundled `mediamtx.exe` (if present next to it)
+and stops it on exit.
 
 RTSP and `file` sources work normally; `usb` uses DirectShow, with
 `url = "video=<device name>"` (for example `video=Integrated Camera`). Run
